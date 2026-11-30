@@ -44,6 +44,14 @@ _pending_device: str = ""
 _pending_confirmed: bool = False
 
 
+def clear_pending_pair():
+    global _pending_pin, _pending_device, _pending_confirmed
+    with _pair_lock:
+        _pending_pin = ""
+        _pending_device = ""
+        _pending_confirmed = False
+
+
 def has_pending_pair() -> tuple[bool, str]:
     with _pair_lock:
         return bool(_pending_pin) and not _pending_confirmed, _pending_device

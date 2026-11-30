@@ -179,6 +179,7 @@ fun RemoteAppLauncherScreen(
                         },
                         onUnpair = {
                             BridgeCrypto.clearSession(context)
+                            BridgeCache.clear(context)
                             scope.launch { startAutoPairFlow(context) }
                         }
                     )
@@ -225,6 +226,19 @@ fun RemoteAppLauncherScreen(
             reloadApps(context)
         } else {
             startAutoPairFlow(context)
+        }
+    }
+
+    // Live-detect when desktop clicks "Unpair Device" while Hot Apps is open
+    LaunchedEffect(state is BridgeState.Ready) {
+        if (state is BridgeState.Ready) {
+            while (true) {
+                delay(3000L)
+                if (!BridgeClient.isDesktopStillPaired(context)) {
+                    startAutoPairFlow(context)
+                    break
+                }
+            }
         }
     }
 }

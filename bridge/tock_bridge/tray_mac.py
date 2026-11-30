@@ -73,6 +73,7 @@ class TockBridgeApp(rumps.App):
 
     def _unpair(self, _):
         config.unpair()
+        srv.clear_pending_pair()
         self._rebuild_menu()
         rumps.notification("Tock Bridge", "Device unpaired", "Swipe up in Tock to pair again.")
 

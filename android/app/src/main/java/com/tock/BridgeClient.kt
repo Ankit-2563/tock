@@ -104,8 +104,17 @@ object BridgeClient {
     suspend fun resolvePairedEndpoint(ctx: Context): Pair<String, Int>? {
         val savedIp = BridgeCrypto.loadBridgeIp(ctx)
         val savedPort = BridgeCrypto.loadBridgePort(ctx)
-        if (savedIp != null && ping(savedIp, savedPort).isSuccess) {
-            return savedIp to savedPort
+        if (savedIp != null) {
+            val pingRes = ping(savedIp, savedPort)
+            if (pingRes.isSuccess) {
+                val info = pingRes.getOrThrow()
+                if (!info.paired) {
+                    BridgeCrypto.clearSession(ctx)
+                    BridgeCache.clear(ctx)
+                    return null
+                }
+                return savedIp to savedPort
+            }
         }
 
         val savedFp = BridgeCrypto.loadFingerprint(ctx)
@@ -114,15 +123,40 @@ object BridgeClient {
             ?: discovered.firstOrNull()
             ?: return null
 
+        val pingRes = ping(match.ip, match.port)
+        if (pingRes.isSuccess && !pingRes.getOrThrow().paired) {
+            BridgeCrypto.clearSession(ctx)
+            BridgeCache.clear(ctx)
+            return null
+        }
+
         BridgeCrypto.updateEndpoint(ctx, match.ip, match.port, match.hostname)
         return match.ip to match.port
+    }
+
+    /**
+     * Checks if the paired desktop bridge still considers this device paired.
+     * Returns false ONLY when the desktop explicitly responds with paired=false
+     * (or 401/403), so transient WiFi hiccups don't falsely unpair.
+     */
+    suspend fun isDesktopStillPaired(ctx: Context): Boolean {
+        val ip = BridgeCrypto.loadBridgeIp(ctx) ?: return false
+        val port = BridgeCrypto.loadBridgePort(ctx)
+        val info = ping(ip, port).getOrNull() ?: return true // unreachable != unpaired
+        if (!info.paired) {
+            BridgeCrypto.clearSession(ctx)
+            BridgeCache.clear(ctx)
+            return false
+        }
+        return true
     }
 
     suspend fun fetchApps(ctx: Context): Result<List<BridgeApp>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val key = BridgeCrypto.loadSessionKey(ctx) ?: error("Not paired")
-                val (ip, port) = resolvePairedEndpoint(ctx) ?: error("Bridge offline on WiFi")
+                val (ip, port) = resolvePairedEndpoint(ctx)
+                    ?: error(if (!BridgeCrypto.isPaired(ctx)) "Device unpaired" else "Bridge offline on WiFi")
 
                 val url = makeUrl(ip, port, "/apps")
                 val conn = openConn(url, "GET").apply {
@@ -130,13 +164,19 @@ object BridgeClient {
                 }
 
                 val code = conn.responseCode
-                val b64 = conn.inputStream.bufferedReader().readText()
-                conn.disconnect()
                 if (code == 401 || code == 403) {
+                    conn.disconnect()
                     BridgeCrypto.clearSession(ctx)
+                    BridgeCache.clear(ctx)
                     error("Session unpaired ($code)")
                 }
-                if (code != 200) error("fetchApps failed: $code")
+                if (code != 200) {
+                    conn.disconnect()
+                    error("fetchApps failed: $code")
+                }
+
+                val b64 = conn.inputStream.bufferedReader().readText()
+                conn.disconnect()
 
                 val plainJson = BridgeCrypto.decryptBase64(key, b64)
                 val arr = JSONArray(plainJson)
@@ -157,7 +197,8 @@ object BridgeClient {
         withContext(Dispatchers.IO) {
             runCatching {
                 val key = BridgeCrypto.loadSessionKey(ctx) ?: error("Not paired")
-                val (ip, port) = resolvePairedEndpoint(ctx) ?: error("Bridge offline on WiFi")
+                val (ip, port) = resolvePairedEndpoint(ctx)
+                    ?: error(if (!BridgeCrypto.isPaired(ctx)) "Device unpaired" else "Bridge offline on WiFi")
 
                 val plainJson = JSONObject().apply { put("id", appId) }.toString()
                 val encBody = BridgeCrypto.encrypt(key, plainJson.toByteArray())
@@ -173,9 +214,19 @@ object BridgeClient {
                 conn.outputStream.close()
 
                 val code = conn.responseCode
+                if (code == 401 || code == 403) {
+                    conn.disconnect()
+                    BridgeCrypto.clearSession(ctx)
+                    BridgeCache.clear(ctx)
+                    error("Session unpaired ($code)")
+                }
+                if (code != 200) {
+                    conn.disconnect()
+                    return@runCatching false
+                }
+
                 val b64Rsp = conn.inputStream.bufferedReader().readText()
                 conn.disconnect()
-                if (code != 200) return@runCatching false
 
                 val rspJson = BridgeCrypto.decryptBase64(key, b64Rsp)
                 JSONObject(rspJson).optBoolean("ok", false)

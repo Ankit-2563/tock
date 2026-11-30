@@ -67,6 +67,7 @@ def _build_menu():
 
     def unpair(icon, item):
         config.unpair()
+        srv.clear_pending_pair()
         icon.menu = _build_menu()
 
     def quit_app(icon, item):
