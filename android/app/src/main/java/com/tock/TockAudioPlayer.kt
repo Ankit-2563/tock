@@ -4,16 +4,17 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 
 object TockAudioPlayer {
-
     private const val TAG = "TockAudioPlayer"
-
     private var soundPool: SoundPool? = null
     private var tickSoundId = 0
     private var hourSoundId = 0
-    @Volatile private var isLoaded = false
+    @Volatile private var isTickLoaded = false
+    @Volatile private var isHourLoaded = false
 
     fun init(context: Context) {
         if (soundPool != null) return
@@ -21,24 +22,54 @@ object TockAudioPlayer {
             val appContext = context.applicationContext
             val audioAttributes = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
 
             soundPool = SoundPool.Builder()
-                .setMaxStreams(4)
+                .setMaxStreams(6)
                 .setAudioAttributes(audioAttributes)
                 .build().apply {
                     setOnLoadCompleteListener { _, sampleId, status ->
                         if (status == 0) {
-                            isLoaded = true
+                            if (sampleId == tickSoundId) isTickLoaded = true
+                            if (sampleId == hourSoundId) isHourLoaded = true
                             Log.d(TAG, "SoundPool sample loaded: $sampleId")
                         }
                     }
-                    tickSoundId = load(appContext, R.raw.tick_minute, 1)
-                    hourSoundId = load(appContext, R.raw.chime_hour, 1)
                 }
+
+            val afdTick = appContext.assets.openFd("audio/tock_minute_tick.wav")
+            tickSoundId = soundPool?.load(afdTick, 1) ?: 0
+            val afdHour = appContext.assets.openFd("audio/tock_hour_tick.wav")
+            hourSoundId = soundPool?.load(afdHour, 1) ?: 0
         } catch (e: Exception) {
-            Log.e(TAG, "Error initializing SoundPool", e)
+            Log.e(TAG, "Failed to init SoundPool", e)
+        }
+    }
+
+    /** Crisp mechanical ratchet click when scrolling timer/alarm digit wheels. */
+    fun playRatchetTick(context: Context) {
+        if (!TockPreferences.isSoundEnabled(context)) return
+        val appContext = context.applicationContext
+        init(appContext)
+        val pool = soundPool
+        if (pool != null && tickSoundId != 0 && isTickLoaded) {
+            try {
+                pool.play(tickSoundId, 0.65f, 0.65f, 2, 0, 1.28f)
+            } catch (_: Exception) {}
+        }
+    }
+
+    /** Subtle tick on each second of an active running timer. */
+    fun playTimerTick(context: Context) {
+        if (!TockPreferences.isSoundEnabled(context)) return
+        val appContext = context.applicationContext
+        init(appContext)
+        val pool = soundPool
+        if (pool != null && tickSoundId != 0 && isTickLoaded) {
+            try {
+                pool.play(tickSoundId, 0.42f, 0.42f, 1, 0, 1.0f)
+            } catch (_: Exception) {}
         }
     }
 
@@ -50,65 +81,72 @@ object TockAudioPlayer {
 
         var played = false
         val pool = soundPool
-        if (pool != null && tickSoundId != 0 && isLoaded) {
+        if (pool != null && tickSoundId != 0 && isTickLoaded) {
             try {
-                // Soft, ambient surround sound level (not loud or distracting)
                 val streamId = pool.play(tickSoundId, 0.48f, 0.48f, 1, 0, 1.0f)
                 if (streamId != 0) played = true
             } catch (_: Exception) {}
         }
 
-        // Guaranteed fallback via MediaPlayer if SoundPool has not finished loading or fails
         if (!played) {
             try {
-                MediaPlayer.create(appContext, R.raw.tick_minute)?.apply {
+                val afd = appContext.assets.openFd("audio/tock_minute_tick.wav")
+                MediaPlayer().apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                             .build()
                     )
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                     setVolume(0.48f, 0.48f)
-                    setOnCompletionListener { mp -> mp.release() }
+                    prepare()
+                    setOnCompletionListener { mp ->
+                        try { mp.release() } catch (_: Exception) {}
+                    }
                     start()
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error playing minute tick via MediaPlayer", e)
+                Log.e(TAG, "Fallback minute tick playback failed", e)
             }
         }
     }
 
-    /** Plays warm harmonic bell chime when an hour completes. */
-    fun playHourChime(context: Context) {
+    /** Plays heavy mechanical resonant clock tick when an hour elapses. */
+    fun playHourTick(context: Context) {
         if (!TockPreferences.isSoundEnabled(context)) return
         val appContext = context.applicationContext
         init(appContext)
 
         var played = false
         val pool = soundPool
-        if (pool != null && hourSoundId != 0 && isLoaded) {
+        if (pool != null && hourSoundId != 0 && isHourLoaded) {
             try {
                 val streamId = pool.play(hourSoundId, 0.52f, 0.52f, 1, 0, 1.0f)
                 if (streamId != 0) played = true
             } catch (_: Exception) {}
         }
 
-        // Guaranteed fallback via MediaPlayer if SoundPool has not finished loading or fails
         if (!played) {
             try {
-                MediaPlayer.create(appContext, R.raw.chime_hour)?.apply {
+                val afd = appContext.assets.openFd("audio/tock_hour_tick.wav")
+                MediaPlayer().apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                             .build()
                     )
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                     setVolume(0.52f, 0.52f)
-                    setOnCompletionListener { mp -> mp.release() }
+                    prepare()
+                    setOnCompletionListener { mp ->
+                        try { mp.release() } catch (_: Exception) {}
+                    }
                     start()
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error playing hour chime via MediaPlayer", e)
+                Log.e(TAG, "Fallback hour tick playback failed", e)
             }
         }
     }
@@ -117,7 +155,8 @@ object TockAudioPlayer {
         try {
             soundPool?.release()
             soundPool = null
-            isLoaded = false
+            isTickLoaded = false
+            isHourLoaded = false
             tickSoundId = 0
             hourSoundId = 0
         } catch (_: Exception) {}
