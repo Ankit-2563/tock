@@ -51,13 +51,9 @@ class HomeScreenTest {
         composeTestRule.onNodeWithTag("theme_card_no_drama").performClick()
         assertEquals(ClockTheme.NO_DRAMA, selectedTheme)
 
-        // Switch to Timer tab (independent empty state)
-        composeTestRule.onNodeWithTag("home_tab_timer").performClick()
-        composeTestRule.onNodeWithTag("empty_timer_screen").assertIsDisplayed()
-
-        // Switch to Alarm tab (independent empty state)
-        composeTestRule.onNodeWithTag("home_tab_alarm").performClick()
-        composeTestRule.onNodeWithTag("empty_alarm_screen").assertIsDisplayed()
+        // Timer and Alarm tabs are removed from HomeScreen bottom navigation
+        composeTestRule.onNodeWithTag("home_tab_timer").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_tab_alarm").assertDoesNotExist()
 
         // Switch to Settings tab
         composeTestRule.onNodeWithTag("home_tab_settings").performClick()

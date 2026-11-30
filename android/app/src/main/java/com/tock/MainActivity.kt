@@ -27,6 +27,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TockAudioPlayer.init(this)
+        TimerAlarmRepository.ensureLoaded(this)
         ensureNotificationPermission()
         refreshUiState()
 
@@ -36,23 +37,36 @@ class MainActivity : AppCompatActivity() {
 
             HomeScreen(
                 uiState = uiState,
-                hasActiveTimer = timerState.status == TimerStatus.RUNNING || timerState.status == TimerStatus.PAUSED,
-                hasActiveAlarm = alarmState.enabled,
-                onThemeSelected = { theme ->
+                timerState = timerState,
+                alarmState = alarmState,
+                onSelectThemeAndLaunch = { theme ->
                     TockPreferences.setTheme(this, theme.id)
                     uiState = uiState.copy(selectedTheme = theme)
-                },
-                onLaunchClock = {
                     val intent = Intent(this, ClockActivity::class.java).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                     }
                     startActivity(intent)
                 },
-                on24HourToggle = { enabled ->
+                onSetTimer = { h, m, s -> TimerAlarmRepository.setTimer(this, h, m, s) },
+                onPauseTimer = { TimerAlarmRepository.pauseTimer(this) },
+                onResumeTimer = { TimerAlarmRepository.resumeTimer(this) },
+                onCancelTimer = { TimerAlarmRepository.cancelTimer(this) },
+                onTimerCompleted = {
+                    TimerAlarmRepository.markTimerCompleted(this)
+                    TockAudioPlayer.playHourTick(this)
+                },
+                onSetAlarm = { h, m, s, repeatDays ->
+                    TimerAlarmRepository.setAlarm(this, h, m, s, repeatDays)
+                },
+                onToggleAlarmEnabled = { enabled ->
+                    TimerAlarmRepository.toggleAlarmEnabled(this, enabled)
+                },
+                onDeleteAlarm = { TimerAlarmRepository.deleteAlarm(this) },
+                onToggle24Hour = { enabled ->
                     TockPreferences.set24Hour(this, enabled)
                     uiState = uiState.copy(use24Hour = enabled)
                 },
-                onDndToggle = { enabled ->
+                onToggleDnd = { enabled ->
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !nm.isNotificationPolicyAccessGranted) {
                         startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
@@ -64,17 +78,24 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 },
-                onBurnInToggle = { enabled ->
+                onToggleBurnIn = { enabled ->
                     TockPreferences.setBurnInProtection(this, enabled)
                     uiState = uiState.copy(burnInProtection = enabled)
                 },
-                onSoundToggle = { enabled ->
+                onToggleSound = { enabled ->
                     TockPreferences.setSoundEnabled(this, enabled)
                     uiState = uiState.copy(soundEnabled = enabled)
                 },
-                onLowPowerToggle = { enabled ->
+                onToggleLowPower = { enabled ->
                     TockPreferences.setLowPower(this, enabled)
                     uiState = uiState.copy(lowPower = enabled)
+                },
+                onOpenScreenSaverSettings = {
+                    try {
+                        startActivity(Intent(Settings.ACTION_DREAM_SETTINGS))
+                    } catch (_: Exception) {
+                        startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS))
+                    }
                 }
             )
         }
@@ -82,6 +103,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        TimerAlarmRepository.syncWithClock(this)
         refreshUiState()
     }
 

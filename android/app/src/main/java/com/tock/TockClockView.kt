@@ -29,6 +29,7 @@ class TockClockView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     var isPreview = false
+    var mockTime: Pair<Int, Int>? = null
 
     // ── Digit Transition State ──────────────────────────────────
     private var displayedDigits = intArrayOf(-1, -1, -1, -1)
@@ -223,7 +224,12 @@ class TockClockView @JvmOverloads constructor(
         val w = width.toFloat()
         val h = height.toFloat()
 
-        val cal = if (isPreview) {
+        val cal = if (mockTime != null) {
+            Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, mockTime!!.first)
+                set(Calendar.MINUTE, mockTime!!.second)
+            }
+        } else if (isPreview) {
             Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, 9)
                 set(Calendar.MINUTE, 41)

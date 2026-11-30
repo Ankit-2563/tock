@@ -59,7 +59,8 @@ private enum class ClockOverlay {
     SETTING_ALARM,
     ACTIVE_TIMER,
     ACTIVE_ALARM,
-    SCREEN_TIME
+    SCREEN_TIME,
+    REMOTE_LAUNCHER   // swipe-up from bottom → desktop app launcher
 }
 
 /**
@@ -85,6 +86,7 @@ fun TockClockScreen(
 
     val timerState by TimerAlarmRepository.timerState.collectAsStateWithLifecycle()
     val alarmState by TimerAlarmRepository.alarmState.collectAsStateWithLifecycle()
+    val systemNextAlarmEpochMs by TimerAlarmRepository.systemNextAlarmEpochMs.collectAsStateWithLifecycle()
 
     var overlay by remember { mutableStateOf(ClockOverlay.CLOCK) }
 
@@ -112,7 +114,7 @@ fun TockClockScreen(
             if (isLiveTick && next != timeState) {
                 val hourChanged = next.hourTens != timeState.hourTens || next.hourOnes != timeState.hourOnes
                 if (hourChanged) {
-                    TockAudioPlayer.playHourChime(context)
+                    TockAudioPlayer.playHourTick(context)
                 } else {
                     TockAudioPlayer.playMinuteTick(context)
                 }
@@ -164,7 +166,8 @@ fun TockClockScreen(
                 }
                 ClockOverlay.ACTIVE_TIMER,
                 ClockOverlay.ACTIVE_ALARM,
-                ClockOverlay.SCREEN_TIME -> ClockOverlay.CLOCK
+                ClockOverlay.SCREEN_TIME,
+                ClockOverlay.REMOTE_LAUNCHER -> ClockOverlay.CLOCK
                 ClockOverlay.CLOCK -> ClockOverlay.CLOCK
             }
         }
@@ -177,7 +180,33 @@ fun TockClockScreen(
     AnimatedContent(
         targetState = overlay,
         transitionSpec = {
-            fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+            when {
+                initialState == ClockOverlay.CLOCK && targetState == ClockOverlay.SCREEN_TIME ->
+                    TockMotion.verticalSheetTransition(fromBottom = false)
+                initialState == ClockOverlay.SCREEN_TIME && targetState == ClockOverlay.CLOCK ->
+                    TockMotion.verticalSheetTransition(fromBottom = true)
+
+                initialState == ClockOverlay.CLOCK && targetState == ClockOverlay.REMOTE_LAUNCHER ->
+                    TockMotion.verticalSheetTransition(fromBottom = true)
+                initialState == ClockOverlay.REMOTE_LAUNCHER && targetState == ClockOverlay.CLOCK ->
+                    TockMotion.verticalSheetTransition(fromBottom = false)
+
+                initialState == ClockOverlay.CLOCK &&
+                    (targetState == ClockOverlay.SETTING_TIMER || targetState == ClockOverlay.SETTING_ALARM) ->
+                    TockMotion.modalPresentationTransition(entering = true)
+                (initialState == ClockOverlay.SETTING_TIMER || initialState == ClockOverlay.SETTING_ALARM) &&
+                    targetState == ClockOverlay.CLOCK ->
+                    TockMotion.modalPresentationTransition(entering = false)
+
+                (initialState == ClockOverlay.SETTING_TIMER || initialState == ClockOverlay.SETTING_ALARM) &&
+                    (targetState == ClockOverlay.ACTIVE_TIMER || targetState == ClockOverlay.ACTIVE_ALARM) ->
+                    TockMotion.horizontalPushTransition(forward = true)
+                (initialState == ClockOverlay.ACTIVE_TIMER || initialState == ClockOverlay.ACTIVE_ALARM) &&
+                    (targetState == ClockOverlay.SETTING_TIMER || targetState == ClockOverlay.SETTING_ALARM) ->
+                    TockMotion.horizontalPushTransition(forward = false)
+
+                else -> TockMotion.gentleScaleFadeTransition()
+            }
         },
         label = "clockOverlayTransition",
         modifier = modifier
@@ -225,6 +254,9 @@ fun TockClockScreen(
                                     if (dragY > 96f) {
                                         dragY = 0f
                                         overlay = ClockOverlay.SCREEN_TIME
+                                    } else if (dragY < -96f) {
+                                        dragY = 0f
+                                        overlay = ClockOverlay.REMOTE_LAUNCHER
                                     }
                                 }
                             )
@@ -287,6 +319,7 @@ fun TockClockScreen(
                     timerState = timerState,
                     use24Hour = settings.use24Hour,
                     alarmState = alarmState,
+                    systemNextAlarmEpochMs = systemNextAlarmEpochMs,
                     onPause = { TimerAlarmRepository.pauseTimer(context) },
                     onResume = { TimerAlarmRepository.resumeTimer(context) },
                     onCancel = {
@@ -296,7 +329,7 @@ fun TockClockScreen(
                     onOpenEditor = { overlay = ClockOverlay.SETTING_TIMER },
                     onTimerCompleted = {
                         TimerAlarmRepository.markTimerCompleted(context)
-                        TockAudioPlayer.playHourChime(context)
+                        TockAudioPlayer.playHourTick(context)
                     }
                 )
             }
@@ -305,6 +338,7 @@ fun TockClockScreen(
                 ActiveAlarmScreen(
                     alarmState = alarmState,
                     use24Hour = settings.use24Hour,
+                    systemNextAlarmEpochMs = systemNextAlarmEpochMs,
                     onToggleEnabled = { enabled ->
                         TimerAlarmRepository.toggleAlarmEnabled(context, enabled)
                     },
@@ -319,6 +353,12 @@ fun TockClockScreen(
             ClockOverlay.SCREEN_TIME -> {
                 ScreenTimeScreen(
                     onSwipeUpToClose = { overlay = ClockOverlay.CLOCK }
+                )
+            }
+
+            ClockOverlay.REMOTE_LAUNCHER -> {
+                RemoteAppLauncherScreen(
+                    onDismiss = { overlay = ClockOverlay.CLOCK }
                 )
             }
         }

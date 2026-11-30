@@ -1,5 +1,6 @@
 package com.tock
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -7,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -35,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -237,12 +240,26 @@ private fun ScreenTimePeriodSelector(
         ) {
             ScreenTimePeriod.entries.forEach { period ->
                 val isSelected = period == selected
+                val pillInteraction = remember { MutableInteractionSource() }
+                val pillScale = rememberTockPressScale(pillInteraction, pressedScale = 0.96f)
+                val pillBg by animateColorAsState(
+                    targetValue = if (isSelected) TockColors.White else Color.Transparent,
+                    animationSpec = tween(TockMotion.CONTROL_COLOR_MS, easing = TockMotion.AppleEase),
+                    label = "screenTimePeriodBg"
+                )
                 Surface(
                     shape = RoundedCornerShape(100.dp),
-                    color = if (isSelected) TockColors.White else Color.Transparent,
+                    color = pillBg,
                     modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = pillScale.value
+                            scaleY = pillScale.value
+                        }
                         .clip(RoundedCornerShape(100.dp))
-                        .clickable { onSelect(period) }
+                        .clickable(
+                            interactionSource = pillInteraction,
+                            indication = null
+                        ) { onSelect(period) }
                         .testTag("screen_time_period_${period.name.lowercase()}")
                 ) {
                     Text(
@@ -270,7 +287,7 @@ private fun ScreenTimeBarChart(
     val animatedBars = bars.map { target ->
         val animated by animateFloatAsState(
             targetValue = target.coerceIn(0f, 1f),
-            animationSpec = tween(durationMillis = 320),
+            animationSpec = tween(durationMillis = 440, easing = TockMotion.AppleEase),
             label = "screenTimeBar"
         )
         animated

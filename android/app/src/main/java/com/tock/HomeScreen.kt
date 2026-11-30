@@ -2,17 +2,12 @@ package com.tock
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,8 +50,6 @@ import androidx.compose.ui.unit.sp
 
 enum class HomeTab(val label: String) {
     THEMES("Themes"),
-    TIMER("Timer"),
-    ALARM("Alarm"),
     SETTINGS("Settings")
 }
 
@@ -105,7 +98,7 @@ fun HomeScreen(
     AnimatedContent(
         targetState = editorMode,
         transitionSpec = {
-            fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+            TockMotion.modalPresentationTransition(entering = targetState != null)
         },
         label = "homeOrEditor",
         modifier = modifier.fillMaxSize()
@@ -135,12 +128,10 @@ fun HomeScreen(
                 onConfirmTimer = { h, m, s ->
                     onSetTimer(h, m, s)
                     editorMode = null
-                    currentTab = HomeTab.TIMER
                 },
                 onConfirmAlarm = { h, m, s, repeatDays ->
                     onSetAlarm(h, m, s, repeatDays)
                     editorMode = null
-                    currentTab = HomeTab.ALARM
                 },
                 onBack = { editorMode = null }
             )
@@ -154,7 +145,9 @@ fun HomeScreen(
                 AnimatedContent(
                     targetState = currentTab,
                     transitionSpec = {
-                        fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                        TockMotion.horizontalPushTransition(
+                            forward = targetState.ordinal >= initialState.ordinal
+                        )
                     },
                     label = "homeTabBody",
                     modifier = Modifier.fillMaxSize()
@@ -181,29 +174,6 @@ fun HomeScreen(
                                     onSelectThemeAndLaunch = onSelectThemeAndLaunch
                                 )
                             }
-                        }
-                        HomeTab.TIMER -> {
-                            ActiveTimerScreen(
-                                timerState = timerState,
-                                use24Hour = uiState.use24Hour,
-                                alarmState = alarmState,
-                                onPause = onPauseTimer,
-                                onResume = onResumeTimer,
-                                onCancel = onCancelTimer,
-                                onOpenEditor = { editorMode = SettingMode.TIMER },
-                                onTimerCompleted = onTimerCompleted,
-                                modifier = Modifier.padding(bottom = 84.dp)
-                            )
-                        }
-                        HomeTab.ALARM -> {
-                            ActiveAlarmScreen(
-                                alarmState = alarmState,
-                                use24Hour = uiState.use24Hour,
-                                onToggleEnabled = onToggleAlarmEnabled,
-                                onDeleteAlarm = onDeleteAlarm,
-                                onOpenEditor = { editorMode = SettingMode.ALARM },
-                                modifier = Modifier.padding(bottom = 84.dp)
-                            )
                         }
                         HomeTab.SETTINGS -> {
                             Column(
@@ -265,20 +235,25 @@ private fun HomeNavPill(
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
-        label = "pillScale"
+    val scale = rememberTockPressScale(interactionSource, pressedScale = 0.95f)
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) TockColors.DarkText else TockColors.White,
+        animationSpec = tween(TockMotion.CONTROL_COLOR_MS, easing = TockMotion.AppleEase),
+        label = "pillBgColor"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) TockColors.White else TockColors.DarkText,
+        animationSpec = tween(TockMotion.CONTROL_COLOR_MS, easing = TockMotion.AppleEase),
+        label = "pillTextColor"
     )
 
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = if (selected) TockColors.DarkText else TockColors.White,
+        color = bgColor,
         modifier = modifier
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                scaleX = scale.value
+                scaleY = scale.value
             }
             .clip(RoundedCornerShape(24.dp))
             .clickable(
@@ -291,7 +266,7 @@ private fun HomeNavPill(
             text = label,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
-            color = if (selected) TockColors.White else TockColors.DarkText,
+            color = textColor,
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
         )
     }
@@ -328,12 +303,7 @@ private fun ThemeCard(
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.98f else 1f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
-        label = "themeCardScale"
-    )
+    val scale = rememberTockPressScale(interactionSource, pressedScale = 0.98f)
 
     Surface(
         shape = RoundedCornerShape(28.dp),
@@ -342,8 +312,8 @@ private fun ThemeCard(
             .fillMaxWidth()
             .aspectRatio(2.1f)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                scaleX = scale.value
+                scaleY = scale.value
             }
             .clip(RoundedCornerShape(28.dp))
             .clickable(
@@ -414,15 +384,23 @@ private fun SettingsTabContent(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
+            val screenSaverInteraction = remember { MutableInteractionSource() }
+            val screenSaverScale = rememberTockPressScale(screenSaverInteraction, pressedScale = 0.98f)
             Button(
                 onClick = onOpenScreenSaverSettings,
+                interactionSource = screenSaverInteraction,
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = TockColors.DarkText,
                     contentColor = TockColors.White
                 ),
                 contentPadding = PaddingValues(vertical = 14.dp, horizontal = 16.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = screenSaverScale.value
+                        scaleY = screenSaverScale.value
+                    }
             ) {
                 Text(
                     text = "Configure Screen Saver (Auto-Start on Charge)",

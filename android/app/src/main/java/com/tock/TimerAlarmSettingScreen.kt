@@ -1,17 +1,21 @@
 package com.tock
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.rememberSplineBasedDecay
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.SnapLayoutInfoProvider
 import androidx.compose.foundation.gestures.snapping.snapFlingBehavior
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -51,6 +55,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -200,6 +205,8 @@ fun TimerAlarmSettingScreen(
                     true
                 }
 
+                val confirmInteraction = remember { MutableInteractionSource() }
+                val confirmScale = rememberTockPressScale(confirmInteraction, pressedScale = 0.96f)
                 Button(
                     onClick = {
                         if (mode == SettingMode.TIMER) {
@@ -209,6 +216,7 @@ fun TimerAlarmSettingScreen(
                         }
                     },
                     enabled = canConfirm,
+                    interactionSource = confirmInteraction,
                     shape = RoundedCornerShape(100.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = TockColors.SystemYellow,
@@ -217,7 +225,12 @@ fun TimerAlarmSettingScreen(
                         disabledContentColor = TockColors.Gray
                     ),
                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("setting_confirm_button")
+                    modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = confirmScale.value
+                            scaleY = confirmScale.value
+                        }
+                        .testTag("setting_confirm_button")
                 ) {
                     Text(
                         text = mode.actionLabel,
@@ -306,8 +319,10 @@ fun TimerAlarmSettingScreen(
             // Optional repeating days for Alarm mode
             AnimatedVisibility(
                 visible = mode == SettingMode.ALARM,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(140))
+                enter = fadeIn(tween(420, easing = TockMotion.AppleEase)) +
+                    expandVertically(tween(420, easing = TockMotion.AppleEase)),
+                exit = fadeOut(tween(300, easing = TockMotion.AppleEase)) +
+                    shrinkVertically(tween(340, easing = TockMotion.AppleEase))
             ) {
                 Row(
                     modifier = Modifier.padding(top = 12.dp),
@@ -316,13 +331,27 @@ fun TimerAlarmSettingScreen(
                 ) {
                     WEEK_DAYS.forEach { (dayConst, label) ->
                         val selected = repeatDays.contains(dayConst)
+                        val dayInteraction = remember { MutableInteractionSource() }
+                        val dayScale = rememberTockPressScale(dayInteraction, pressedScale = 0.92f)
+                        val dayBg by animateColorAsState(
+                            targetValue = if (selected) TockColors.SystemYellow else TockColors.LightSurface,
+                            animationSpec = tween(280, easing = TockMotion.AppleEase),
+                            label = "repeatDayColor"
+                        )
                         Surface(
                             shape = CircleShape,
-                            color = if (selected) TockColors.SystemYellow else TockColors.LightSurface,
+                            color = dayBg,
                             modifier = Modifier
                                 .size(34.dp)
+                                .graphicsLayer {
+                                    scaleX = dayScale.value
+                                    scaleY = dayScale.value
+                                }
                                 .clip(CircleShape)
-                                .clickable {
+                                .clickable(
+                                    interactionSource = dayInteraction,
+                                    indication = null
+                                ) {
                                     repeatDays = if (selected) repeatDays - dayConst else repeatDays + dayConst
                                 }
                                 .testTag("repeat_day_$dayConst")
@@ -501,12 +530,26 @@ private fun SegmentedModeSelector(
         ) {
             SettingMode.entries.forEach { item ->
                 val isSelected = item == selectedMode
+                val segInteraction = remember { MutableInteractionSource() }
+                val segScale = rememberTockPressScale(segInteraction, pressedScale = 0.96f)
+                val segBg by animateColorAsState(
+                    targetValue = if (isSelected) TockColors.White else Color.Transparent,
+                    animationSpec = tween(TockMotion.CONTROL_COLOR_MS, easing = TockMotion.AppleEase),
+                    label = "modeSegmentBg"
+                )
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = if (isSelected) TockColors.White else Color.Transparent,
+                    color = segBg,
                     modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = segScale.value
+                            scaleY = segScale.value
+                        }
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable { onSelectMode(item) }
+                        .clickable(
+                            interactionSource = segInteraction,
+                            indication = null
+                        ) { onSelectMode(item) }
                         .testTag("mode_segment_${item.name.lowercase()}")
                 ) {
                     Text(

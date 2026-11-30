@@ -36,6 +36,9 @@ object TimerAlarmRepository {
     private val _alarmState = MutableStateFlow<AlarmState?>(null)
     val alarmState: StateFlow<AlarmState?> = _alarmState.asStateFlow()
 
+    private val _systemNextAlarmEpochMs = MutableStateFlow<Long?>(null)
+    val systemNextAlarmEpochMs: StateFlow<Long?> = _systemNextAlarmEpochMs.asStateFlow()
+
     @Volatile
     private var initialized = false
 
@@ -56,6 +59,7 @@ object TimerAlarmRepository {
 
     fun syncWithClock(ctx: Context) {
         val now = System.currentTimeMillis()
+        refreshSystemNextAlarm(ctx)
         val currentTimer = _timerState.value
         if (currentTimer.status == TimerStatus.RUNNING && currentTimer.computeRemainingMs(now) <= 0L) {
             markTimerCompleted(ctx)
@@ -317,5 +321,10 @@ object TimerAlarmRepository {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+    }
+
+    private fun refreshSystemNextAlarm(ctx: Context) {
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        _systemNextAlarmEpochMs.value = am?.nextAlarmClock?.triggerTime
     }
 }

@@ -24,9 +24,11 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Rounded rectangular progress border matching the Figma reference:
- * - Open top-center gap for the bell + time indicator
- * - Clockwise progress from the right of the top gap around all 4 sides
- * - Smooth 4-color progression: Green -> Yellow -> Orange -> Red
+ *
+ * - Open top-center gap (~396 dp on the reference frame) for the bell + time indicator
+ * - Clockwise progress from the right edge of the top gap → right side → bottom → left → back to left edge of the gap
+ * - Smooth 4-color progression: Green → Yellow → Orange → Red
+ * - The gap is "cut" – the rounded rectangle path simply stops short of the gap zone on both ends.
  */
 @Composable
 fun ProgressBorderBox(
@@ -34,7 +36,7 @@ fun ProgressBorderBox(
     modifier: Modifier = Modifier,
     strokeWidth: Dp = 12.dp,
     cornerRadius: Dp = 36.dp,
-    topGapWidth: Dp = 176.dp,
+    topGapWidth: Dp = 396.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     val clampedTarget = progress.coerceIn(0f, 1f)
@@ -63,6 +65,10 @@ fun ProgressBorderBox(
                 val bottom = size.height - halfStroke
                 val r = cornerRadius.toPx().coerceAtMost(minOf(right - left, bottom - top) / 2f)
                 val centerX = (left + right) / 2f
+
+                // ── Compute the gap ───────────────────────────────────────────
+                // If topGapWidth is 0 → no gap (closed loop minus a tiny break).
+                // Otherwise, the gap spans topGapWidth centred on the top edge.
                 val maxGap = ((right - left) - r * 2f - 16f).coerceAtLeast(0f)
                 val halfGap = if (topGapWidth.value <= 0f) {
                     0f
@@ -70,37 +76,47 @@ fun ProgressBorderBox(
                     (topGapWidth.toPx() / 2f).coerceAtMost(maxGap / 2f)
                 }
 
+                // ── Build the open-ended track path (clockwise from right-of-gap) ─
                 val openTrackPath = Path().apply {
-                    // Start just to the right of the top-center bell gap (or top-center if no gap)
+                    // Start at the RIGHT edge of the gap, on the top horizontal line
                     moveTo(centerX + halfGap, top)
+                    // → top-right straight segment
                     lineTo(right - r, top)
+                    // ↘ top-right corner arc (90°)
                     arcTo(
                         rect = Rect(right - 2f * r, top, right, top + 2f * r),
                         startAngleDegrees = -90f,
                         sweepAngleDegrees = 90f,
                         forceMoveTo = false
                     )
+                    // ↓ right straight
                     lineTo(right, bottom - r)
+                    // ↙ bottom-right corner arc (90°)
                     arcTo(
                         rect = Rect(right - 2f * r, bottom - 2f * r, right, bottom),
                         startAngleDegrees = 0f,
                         sweepAngleDegrees = 90f,
                         forceMoveTo = false
                     )
+                    // ← bottom straight
                     lineTo(left + r, bottom)
+                    // ↖ bottom-left corner arc (90°)
                     arcTo(
                         rect = Rect(left, bottom - 2f * r, left + 2f * r, bottom),
                         startAngleDegrees = 90f,
                         sweepAngleDegrees = 90f,
                         forceMoveTo = false
                     )
+                    // ↑ left straight
                     lineTo(left, top + r)
+                    // ↗ top-left corner arc (90°)
                     arcTo(
                         rect = Rect(left, top, left + 2f * r, top + 2f * r),
                         startAngleDegrees = 180f,
                         sweepAngleDegrees = 90f,
                         forceMoveTo = false
                     )
+                    // → back to the LEFT edge of the gap
                     lineTo(centerX - halfGap, top)
                 }
 
@@ -110,12 +126,14 @@ fun ProgressBorderBox(
                 val segmentPath = Path()
 
                 onDrawBehind {
+                    // Background track (light gray)
                     drawPath(
                         path = openTrackPath,
                         color = TockColors.LightGray,
                         style = trackStroke
                     )
 
+                    // Active progress segment
                     val sweepLen = totalLength * animatedProgress
                     if (sweepLen > 0.5f && totalLength > 0f) {
                         segmentPath.reset()
@@ -128,7 +146,7 @@ fun ProgressBorderBox(
                     }
                 }
             }
-            .padding(strokeWidth + 8.dp)
+            .padding(strokeWidth + 12.dp)   // slightly more inner breathing room
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             content()

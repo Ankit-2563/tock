@@ -1,10 +1,18 @@
 package com.tock
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -62,7 +71,8 @@ fun ActiveTimerScreen(
     onOpenEditor: () -> Unit,
     onTimerCompleted: () -> Unit,
     modifier: Modifier = Modifier,
-    alarmState: AlarmState? = null
+    alarmState: AlarmState? = null,
+    systemNextAlarmEpochMs: Long? = null
 ) {
     val context = LocalContext.current
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -149,11 +159,16 @@ fun ActiveTimerScreen(
         )
     }
 
-    val showAlarmBell = alarmState != null && alarmState.enabled
-    val alarmTimeText = remember(alarmState, use24Hour) {
-        if (alarmState != null && alarmState.enabled) {
+    val effectiveAlarmEpochMs = when {
+        alarmState != null && alarmState.enabled -> alarmState.nextTriggerEpochMs
+        systemNextAlarmEpochMs != null && systemNextAlarmEpochMs > System.currentTimeMillis() -> systemNextAlarmEpochMs
+        else -> null
+    }
+    val showAlarmBell = effectiveAlarmEpochMs != null
+    val alarmTimeText = remember(effectiveAlarmEpochMs, use24Hour) {
+        if (effectiveAlarmEpochMs != null) {
             val pattern = if (use24Hour) "HH:mm" else "h:mm a"
-            SimpleDateFormat(pattern, Locale.getDefault()).format(Date(alarmState.nextTriggerEpochMs))
+            SimpleDateFormat(pattern, Locale.getDefault()).format(Date(effectiveAlarmEpochMs))
         } else {
             ""
         }
@@ -170,10 +185,11 @@ fun ActiveTimerScreen(
     ) {
         // Compute scale in dp against the 874 x 402 Figma frame
         val scale = min(maxWidth.value / 874f, maxHeight.value / 402f).coerceAtLeast(0.45f)
-        val borderInset = (22f * scale).dp
+        val borderInset = (28f * scale).dp   // pushed 4-5% farther from screen edge
         val strokeW = (12f * scale).dp
         val cornerR = (36f * scale).dp
-        val topGapW = if (showAlarmBell) (196f * scale).dp else 0.dp
+        // Top gap: ~396px in Figma frame (only when bell is shown)
+        val topGapW = if (showAlarmBell) (396f * scale).dp else 0.dp
         val countdownSp = (154f * scale).sp
         val metaSp = (34f * scale).sp
         val buttonSize = (90f * scale).dp
@@ -210,27 +226,47 @@ fun ActiveTimerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.Center)
-                        .padding(horizontal = (34f * scale).dp),
+                        .padding(horizontal = (48f * scale).dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     val isRunning = timerState.status == TimerStatus.RUNNING
+                    val pauseInteraction = remember { MutableInteractionSource() }
+                    val pauseScale = rememberTockPressScale(pauseInteraction, pressedScale = 0.93f)
                     Surface(
                         shape = CircleShape,
                         color = TockColors.Gray,
                         modifier = Modifier
                             .size(buttonSize)
+                            .graphicsLayer {
+                                scaleX = pauseScale.value
+                                scaleY = pauseScale.value
+                            }
                             .clip(CircleShape)
-                            .clickable {
+                            .clickable(
+                                interactionSource = pauseInteraction,
+                                indication = null
+                            ) {
                                 if (isRunning) onPause() else onResume()
                             }
                             .testTag("timer_pause_resume_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            if (isRunning) {
-                                PauseIcon(color = TockColors.LightSurface)
-                            } else {
-                                PlayIcon(color = TockColors.LightSurface)
+                            AnimatedContent(
+                                targetState = isRunning,
+                                transitionSpec = {
+                                    (fadeIn(tween(260, easing = TockMotion.AppleEase)) +
+                                        scaleIn(initialScale = 0.85f, animationSpec = tween(260, easing = TockMotion.AppleEase))) togetherWith
+                                        (fadeOut(tween(200, easing = TockMotion.AppleEase)) +
+                                            scaleOut(targetScale = 0.85f, animationSpec = tween(200, easing = TockMotion.AppleEase)))
+                                },
+                                label = "pausePlayMorph"
+                            ) { running ->
+                                if (running) {
+                                    PauseIcon(color = TockColors.LightSurface)
+                                } else {
+                                    PlayIcon(color = TockColors.LightSurface)
+                                }
                             }
                         }
                     }
@@ -253,13 +289,23 @@ fun ActiveTimerScreen(
                         }
                     }
 
+                    val cancelInteraction = remember { MutableInteractionSource() }
+                    val cancelScale = rememberTockPressScale(cancelInteraction, pressedScale = 0.93f)
                     Surface(
                         shape = CircleShape,
                         color = TockColors.DarkRed,
                         modifier = Modifier
                             .size(buttonSize)
+                            .graphicsLayer {
+                                scaleX = cancelScale.value
+                                scaleY = cancelScale.value
+                            }
                             .clip(CircleShape)
-                            .clickable(onClick = onCancel)
+                            .clickable(
+                                interactionSource = cancelInteraction,
+                                indication = null,
+                                onClick = onCancel
+                            )
                             .testTag("timer_cancel_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {

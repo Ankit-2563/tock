@@ -1,9 +1,12 @@
 package com.tock
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -44,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.min
@@ -55,19 +60,40 @@ fun ActiveAlarmScreen(
     onToggleEnabled: (Boolean) -> Unit,
     onDeleteAlarm: () -> Unit,
     onOpenEditor: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    systemNextAlarmEpochMs: Long? = null
 ) {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(alarmState?.enabled, alarmState?.nextTriggerEpochMs) {
+    val effectiveAlarm = remember(alarmState, systemNextAlarmEpochMs) {
+        if (alarmState != null) {
+            alarmState
+        } else if (systemNextAlarmEpochMs != null && systemNextAlarmEpochMs > System.currentTimeMillis()) {
+            val cal = Calendar.getInstance().apply { timeInMillis = systemNextAlarmEpochMs }
+            AlarmState(
+                hour24 = cal.get(Calendar.HOUR_OF_DAY),
+                minute = cal.get(Calendar.MINUTE),
+                second = cal.get(Calendar.SECOND),
+                enabled = true,
+                repeatDays = emptySet(),
+                setAtEpochMs = System.currentTimeMillis() - 3_600_000L,
+                nextTriggerEpochMs = systemNextAlarmEpochMs
+            )
+        } else {
+            null
+        }
+    }
+    val isSystemAlarm = alarmState == null && effectiveAlarm != null
+
+    LaunchedEffect(effectiveAlarm?.enabled, effectiveAlarm?.nextTriggerEpochMs) {
         nowMs = System.currentTimeMillis()
-        while (alarmState != null && alarmState.enabled) {
+        while (effectiveAlarm != null && effectiveAlarm.enabled) {
             delay(1000L)
             nowMs = System.currentTimeMillis()
         }
     }
 
-    if (alarmState == null) {
+    if (effectiveAlarm == null) {
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -106,22 +132,22 @@ fun ActiveAlarmScreen(
         return
     }
 
-    val progress = alarmState.computeProgress(nowMs)
+    val progress = effectiveAlarm.computeProgress(nowMs)
     val timeState = formatClockTime(
-        rawHour24 = alarmState.hour24,
-        minute = alarmState.minute,
+        rawHour24 = effectiveAlarm.hour24,
+        minute = effectiveAlarm.minute,
         use24Hour = use24Hour
     )
-    val nextTriggerText = remember(alarmState.nextTriggerEpochMs, alarmState.enabled, use24Hour) {
-        if (!alarmState.enabled) {
+    val nextTriggerText = remember(effectiveAlarm.nextTriggerEpochMs, effectiveAlarm.enabled, use24Hour) {
+        if (!effectiveAlarm.enabled) {
             "Off"
         } else {
             val pattern = if (use24Hour) "EEE HH:mm" else "EEE h:mm a"
-            SimpleDateFormat(pattern, Locale.getDefault()).format(Date(alarmState.nextTriggerEpochMs))
+            SimpleDateFormat(pattern, Locale.getDefault()).format(Date(effectiveAlarm.nextTriggerEpochMs))
         }
     }
 
-    val showAlarmBell = alarmState.enabled
+    val showAlarmBell = effectiveAlarm.enabled
     val fontFamily = rememberNoDramaFontFamily()
 
     BoxWithConstraints(
@@ -132,21 +158,22 @@ fun ActiveAlarmScreen(
             .testTag("active_alarm_screen")
     ) {
         val scale = min(maxWidth.value / 874f, maxHeight.value / 402f).coerceAtLeast(0.45f)
-        val borderInset = (22f * scale).dp
+        val borderInset = (28f * scale).dp   // pushed 4-5% farther from screen edge
         val strokeW = (12f * scale).dp
         val cornerR = (36f * scale).dp
-        val topGapW = if (showAlarmBell) (220f * scale).dp else 0.dp
+        // Top gap: ~396px in Figma frame (only when bell is shown)
+        val topGapW = if (showAlarmBell) (396f * scale).dp else 0.dp
         val alarmSp = (154f * scale).sp
         val metaSp = (34f * scale).sp
         val buttonSize = (90f * scale).dp
         val bellSize = (30f * scale).dp
 
-        val alarmStyle = remember(fontFamily, alarmSp, alarmState.enabled) {
+        val alarmStyle = remember(fontFamily, alarmSp, effectiveAlarm.enabled) {
             TextStyle(
                 fontFamily = fontFamily,
                 fontWeight = FontWeight.Normal,
                 fontSize = alarmSp,
-                color = if (alarmState.enabled) TockColors.DarkText else TockColors.Gray,
+                color = if (effectiveAlarm.enabled) TockColors.DarkText else TockColors.Gray,
                 fontFeatureSettings = "tnum",
                 platformStyle = PlatformTextStyle(includeFontPadding = false)
             )
@@ -172,17 +199,33 @@ fun ActiveAlarmScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.Center)
-                        .padding(horizontal = (34f * scale).dp),
+                        .padding(horizontal = (48f * scale).dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val toggleInteraction = remember { MutableInteractionSource() }
+                    val toggleScale = rememberTockPressScale(toggleInteraction, pressedScale = 0.93f)
+                    val toggleBg by animateColorAsState(
+                        targetValue = if (effectiveAlarm.enabled) TockColors.SystemGreen else TockColors.Gray,
+                        animationSpec = tween(TockMotion.CONTROL_COLOR_MS, easing = TockMotion.AppleEase),
+                        label = "alarmToggleColor"
+                    )
                     Surface(
                         shape = CircleShape,
-                        color = if (alarmState.enabled) TockColors.SystemGreen else TockColors.Gray,
+                        color = toggleBg,
                         modifier = Modifier
                             .size(buttonSize)
+                            .graphicsLayer {
+                                scaleX = toggleScale.value
+                                scaleY = toggleScale.value
+                            }
                             .clip(CircleShape)
-                            .clickable { onToggleEnabled(!alarmState.enabled) }
+                            .clickable(
+                                interactionSource = toggleInteraction,
+                                indication = null
+                            ) {
+                                if (isSystemAlarm) onOpenEditor() else onToggleEnabled(!effectiveAlarm.enabled)
+                            }
                             .testTag("alarm_toggle_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -205,14 +248,18 @@ fun ActiveAlarmScreen(
                                     text = timeState.period,
                                     fontFamily = fontFamily,
                                     fontSize = (28f * scale).sp,
-                                    color = if (alarmState.enabled) TockColors.DarkText else TockColors.Gray,
+                                    color = if (effectiveAlarm.enabled) TockColors.DarkText else TockColors.Gray,
                                     modifier = Modifier.padding(bottom = (18f * scale).dp)
                                 )
                             }
                         }
                         Spacer(modifier = Modifier.height((4f * scale).dp))
                         Text(
-                            text = if (alarmState.enabled) "Alarm" else "Disabled",
+                            text = when {
+                                isSystemAlarm -> "System Alarm"
+                                effectiveAlarm.enabled -> "Alarm"
+                                else -> "Disabled"
+                            },
                             fontFamily = fontFamily,
                             fontSize = metaSp,
                             color = TockColors.Gray,
@@ -220,13 +267,23 @@ fun ActiveAlarmScreen(
                         )
                     }
 
+                    val deleteInteraction = remember { MutableInteractionSource() }
+                    val deleteScale = rememberTockPressScale(deleteInteraction, pressedScale = 0.93f)
                     Surface(
                         shape = CircleShape,
                         color = TockColors.DarkRed,
                         modifier = Modifier
                             .size(buttonSize)
+                            .graphicsLayer {
+                                scaleX = deleteScale.value
+                                scaleY = deleteScale.value
+                            }
                             .clip(CircleShape)
-                            .clickable(onClick = onDeleteAlarm)
+                            .clickable(
+                                interactionSource = deleteInteraction,
+                                indication = null,
+                                onClick = onDeleteAlarm
+                            )
                             .testTag("alarm_delete_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {

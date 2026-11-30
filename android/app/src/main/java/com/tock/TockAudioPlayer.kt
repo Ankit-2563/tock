@@ -112,6 +112,9 @@ object TockAudioPlayer {
         }
     }
 
+    /** Alias for heavy mechanical resonant clock chime when an hour or timer/alarm completes. */
+    fun playHourChime(context: Context) = playHourTick(context)
+
     /** Plays heavy mechanical resonant clock tick when an hour elapses. */
     fun playHourTick(context: Context) {
         if (!TockPreferences.isSoundEnabled(context)) return
