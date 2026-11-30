@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Tock</string>
+    <string name="widget_description">Minimalist StandBy clock widget</string>
 </resources>
