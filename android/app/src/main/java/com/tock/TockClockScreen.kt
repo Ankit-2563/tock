@@ -14,7 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -60,7 +60,8 @@ private enum class ClockOverlay {
     ACTIVE_TIMER,
     ACTIVE_ALARM,
     SCREEN_TIME,
-    REMOTE_LAUNCHER   // swipe-up from bottom → desktop app launcher
+    REMOTE_LAUNCHER,  // swipe-up from bottom → desktop app launcher
+    MEDIA_PLAYER      // swipe-right → media player controls
 }
 
 /**
@@ -168,6 +169,7 @@ fun TockClockScreen(
                 ClockOverlay.ACTIVE_ALARM,
                 ClockOverlay.SCREEN_TIME,
                 ClockOverlay.REMOTE_LAUNCHER -> ClockOverlay.CLOCK
+                ClockOverlay.MEDIA_PLAYER -> ClockOverlay.CLOCK
                 ClockOverlay.CLOCK -> ClockOverlay.CLOCK
             }
         }
@@ -190,6 +192,11 @@ fun TockClockScreen(
                     TockMotion.verticalSheetTransition(fromBottom = true)
                 initialState == ClockOverlay.REMOTE_LAUNCHER && targetState == ClockOverlay.CLOCK ->
                     TockMotion.verticalSheetTransition(fromBottom = false)
+
+                initialState == ClockOverlay.CLOCK && targetState == ClockOverlay.MEDIA_PLAYER ->
+                    TockMotion.horizontalPushTransition(forward = false)
+                initialState == ClockOverlay.MEDIA_PLAYER && targetState == ClockOverlay.CLOCK ->
+                    TockMotion.horizontalPushTransition(forward = true)
 
                 initialState == ClockOverlay.CLOCK &&
                     (targetState == ClockOverlay.SETTING_TIMER || targetState == ClockOverlay.SETTING_ALARM) ->
@@ -215,6 +222,7 @@ fun TockClockScreen(
     ) { currentOverlay ->
         when (currentOverlay) {
             ClockOverlay.CLOCK -> {
+                var dragX by remember { mutableFloatStateOf(0f) }
                 var dragY by remember { mutableFloatStateOf(0f) }
                 Box(
                     modifier = Modifier
@@ -247,16 +255,30 @@ fun TockClockScreen(
                             }
                         }
                         .pointerInput(Unit) {
-                            detectVerticalDragGestures(
-                                onDragStart = { dragY = 0f },
-                                onVerticalDrag = { _, dragAmount ->
-                                    dragY += dragAmount
-                                    if (dragY > 96f) {
-                                        dragY = 0f
-                                        overlay = ClockOverlay.SCREEN_TIME
-                                    } else if (dragY < -96f) {
-                                        dragY = 0f
-                                        overlay = ClockOverlay.REMOTE_LAUNCHER
+                            detectDragGestures(
+                                onDragStart = {
+                                    dragX = 0f
+                                    dragY = 0f
+                                },
+                                onDrag = { _, dragAmount ->
+                                    dragX += dragAmount.x
+                                    dragY += dragAmount.y
+                                    if (kotlin.math.abs(dragY) >= kotlin.math.abs(dragX)) {
+                                        if (dragY > 96f) {
+                                            dragX = 0f
+                                            dragY = 0f
+                                            overlay = ClockOverlay.SCREEN_TIME
+                                        } else if (dragY < -96f) {
+                                            dragX = 0f
+                                            dragY = 0f
+                                            overlay = ClockOverlay.REMOTE_LAUNCHER
+                                        }
+                                    } else {
+                                        if (dragX > 96f) {
+                                            dragX = 0f
+                                            dragY = 0f
+                                            overlay = ClockOverlay.MEDIA_PLAYER
+                                        }
                                     }
                                 }
                             )
@@ -358,6 +380,12 @@ fun TockClockScreen(
 
             ClockOverlay.REMOTE_LAUNCHER -> {
                 RemoteAppLauncherScreen(
+                    onDismiss = { overlay = ClockOverlay.CLOCK }
+                )
+            }
+
+            ClockOverlay.MEDIA_PLAYER -> {
+                MediaPlayerScreen(
                     onDismiss = { overlay = ClockOverlay.CLOCK }
                 )
             }
