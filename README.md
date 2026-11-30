@@ -1,38 +1,50 @@
-# Tock (Pure Kotlin StandBy Clock)
+# Tock — Minimalist StandBy Clock & Hot Apps Bridge
 
-An ultra-lightweight, battery-efficient StandBy clock for Android inspired by iOS StandBy mode and the Nothing OS dot-matrix aesthetic.
+A minimalist, distraction-free StandBy clock for Android built with Jetpack Compose, featuring smooth rolling odometer digits, Timer & Alarm controls, Time Saved tracking, and **Tock Bridge** for launching desktop apps on your Mac, Windows, or Linux computer over WiFi.
+
+---
+
+## Downloads
+
+| Platform | Installer | Direct Download |
+|---|---|---|
+| **Android** | APK (`v2.0.0`) | [Download Tock-v2.0.0.apk](https://github.com/Ankit-2563/tock/releases/download/v2.0.0/Tock-v2.0.0.apk) |
+| **macOS** | `.dmg` (Apple Silicon / Menu Bar app) | [Download TockBridge.dmg](https://github.com/Ankit-2563/tock/releases/download/v2.0.0/TockBridge.dmg) |
+| **Windows** | `.exe` (System Tray app) | [Download TockBridge.exe](https://github.com/Ankit-2563/tock/releases/download/v2.0.0/TockBridge.exe) |
+| **Linux (Debian/Ubuntu)** | `.deb` package | [Download tock-bridge_1.0.0_amd64.deb](https://github.com/Ankit-2563/tock/releases/download/v2.0.0/tock-bridge_1.0.0_amd64.deb) |
+| **Linux (Standalone)** | Executable binary | [Download tock-bridge](https://github.com/Ankit-2563/tock/releases/download/v2.0.0/tock-bridge) |
+
+> Browse all releases: [GitHub Releases](https://github.com/Ankit-2563/tock/releases)
+
+---
 
 ## Features
 
-- **Dot-Matrix Clock Face**: 5×7 circular dot-matrix layout rendered directly onto Android hardware-accelerated Canvas.
-- **Nothing Typography**: Authentic Nothing font (`NothingFont5x7`) for date header, battery %, and AM/PM.
-- **Poppins Clean Typography**: Elegant large-format digital typography clock face.
-- **Custom Charging Bolt**: 27-circle dot-matrix lightning bolt extracted directly from custom vector assets.
-- **Ultra-Small APK Size**: **1.5 MB** release APK (down from 131 MB).
-- **Auto-Activation on Charging**:
-  - Integrates with Android's native **Screen Saver (DreamService)** so you can select Tock in `Settings → Display → Screen Saver`.
-  - Automatically launches whenever your device is idle on the charger.
-- **Distraction Free**: Automatically engages Android Do Not Disturb mode when active and restores previous filter on exit.
-- **Always On**: Screen stays awake (`FLAG_KEEP_SCREEN_ON`) while running.
-- **OLED Burn-in Protection**: Active orbital pixel shifting every minute with 100% pure black backgrounds across themes.
-- **Low-Power Mode**: Dims display to minimal ambient brightness.
-- **Interactive Settings**: Tap or long press anywhere on the screen to switch themes, toggle 12h/24h, DND, and auto-activation.
+- **No Drama Clock Face**: Clean `#FEFEFE` surface, SF Pro Display typography, vertical rolling odometer digit transitions, and subtle OLED burn-in orbital shifting.
+- **Gestures on Clock Screen**:
+  - **Double-tap**: Open Timer & Alarm settings (snapping per-digit scroll wheels with mechanical ratchet audio & haptics).
+  - **Swipe down**: View **Time Saved** focus sessions chart (Today / Week / Month).
+  - **Swipe up**: Open **Hot Apps** to launch apps on your paired Mac, Windows, or Linux computer over encrypted WiFi (AES-256-GCM + HMAC-SHA256).
+  - **Triple-tap**: Return to Tock Home & Settings.
+- **Default Clock App Sync**: Upcoming alarms set in your device's default Clock app are shown automatically alongside active timers and alarms.
+- **Screen Saver (`DreamService`)**: Supports native Android StandBy/charging activation (`Settings → Display → Screen Saver`).
 
-## Color Themes
+---
 
-1. **Nothing Classic (Theme 1)**: `#000000` pure black background, `#FCFAFE` digits & meta, `#D71921` 2-dot colon & charging bolt.
-2. **Poppins Clean (Theme 2)**: `#000000` deep black, `#E6E6E6` clean typography digits with baseline AM/PM.
-3. **OLED Pure Black**: `#000000` deep black, `#FCFAFE` digits, `#D71921` colon.
-4. **StandBy Red**: `#000000` background, pure `#D71921` red digits and colon.
-5. **Monochrome**: `#000000` background, `#FCFAFE` digits, colon, and meta.
-6. **Warm Amber**: `#000000` background, `#FFA726` warm amber digits, `#FF7043` colon.
-7. **Matrix Green**: `#000000` background, `#4ADE80` digits, `#22C55E` accent.
+## Tock Bridge Setup (Mac / Windows / Linux)
 
-## Building
+1. Download and launch **Tock Bridge** on your computer from the links above (on macOS, drag `TockBridge.app` to `Applications` and open it; it lives in the top menu bar).
+2. Open **Tock** on your phone on the **same WiFi** and swipe **up** from the clock face — a 6-digit pairing code appears.
+3. Click **Enter Pairing Code…** in the Tock Bridge menu bar / tray on your computer and type the 6-digit code.
+4. After the first pair, your phone and computer reconnect automatically whenever on the same WiFi.
+
+See [bridge/README.md](bridge/README.md) for running from source or building desktop installers.
+
+---
+
+## Building Android from Source
 
 ```bash
 cd android
-./gradlew assembleRelease
+./gradlew assembleDebug
 ```
-
-The APK will be generated at `android/app/build/outputs/apk/release/app-release.apk`.

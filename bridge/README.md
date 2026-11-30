@@ -2,7 +2,14 @@
 
 Companion desktop app for the **Tock** Android clock app.
 
-Swipe **up** from the Tock clock face → a launcher panel appears showing pinned apps from your Mac / Windows / Linux machine. Tap any icon → the app opens on your desktop instantly.
+Swipe **up** from the Tock clock face → a Hot Apps launcher grid appears showing apps from your Mac / Windows / Linux machine. Tap any icon → the app opens on your desktop instantly.
+
+## Downloads
+
+- **macOS (`.dmg`):** [TockBridge.dmg](https://github.com/Ankit-2563/tock/releases/download/v2.0.0/TockBridge.dmg)
+- **Windows (`.exe`):** [TockBridge.exe](https://github.com/Ankit-2563/tock/releases/download/v2.0.0/TockBridge.exe)
+- **Linux (`.deb`):** [tock-bridge_1.0.0_amd64.deb](https://github.com/Ankit-2563/tock/releases/download/v2.0.0/tock-bridge_1.0.0_amd64.deb)
+- **Linux (binary):** [tock-bridge](https://github.com/Ankit-2563/tock/releases/download/v2.0.0/tock-bridge)
 
 ---
 
