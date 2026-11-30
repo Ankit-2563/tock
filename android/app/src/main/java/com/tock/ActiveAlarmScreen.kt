@@ -161,8 +161,8 @@ fun ActiveAlarmScreen(
         val borderInset = (28f * scale).dp   // pushed 4-5% farther from screen edge
         val strokeW = (12f * scale).dp
         val cornerR = (36f * scale).dp
-        // Top gap: ~396px in Figma frame (only when bell is shown)
-        val topGapW = if (showAlarmBell) (396f * scale).dp else 0.dp
+        // Top gap: ~396px in Figma frame (always open at top center like reference)
+        val topGapW = (396f * scale).dp
         val alarmSp = (154f * scale).sp
         val metaSp = (34f * scale).sp
         val buttonSize = (90f * scale).dp

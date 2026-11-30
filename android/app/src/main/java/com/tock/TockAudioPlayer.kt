@@ -4,8 +4,6 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 
 object TockAudioPlayer {
@@ -17,13 +15,17 @@ object TockAudioPlayer {
     @Volatile private var isHourLoaded = false
 
     fun init(context: Context) {
-        if (soundPool != null) return
+        if (soundPool != null && tickSoundId != 0 && hourSoundId != 0) return
         try {
             val appContext = context.applicationContext
             val audioAttributes = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
+
+            soundPool?.release()
+            isTickLoaded = false
+            isHourLoaded = false
 
             soundPool = SoundPool.Builder()
                 .setMaxStreams(6)
@@ -38,12 +40,24 @@ object TockAudioPlayer {
                     }
                 }
 
-            val afdTick = appContext.assets.openFd("audio/tock_minute_tick.wav")
-            tickSoundId = soundPool?.load(afdTick, 1) ?: 0
-            val afdHour = appContext.assets.openFd("audio/tock_hour_tick.wav")
-            hourSoundId = soundPool?.load(afdHour, 1) ?: 0
+            tickSoundId = soundPool?.load(appContext, R.raw.tick_minute, 1) ?: 0
+            hourSoundId = soundPool?.load(appContext, R.raw.chime_hour, 1) ?: 0
         } catch (e: Exception) {
             Log.e(TAG, "Failed to init SoundPool", e)
+        }
+    }
+
+    private fun playRawFallback(appContext: Context, resId: Int, volume: Float) {
+        try {
+            MediaPlayer.create(appContext, resId)?.apply {
+                setVolume(volume, volume)
+                setOnCompletionListener { mp ->
+                    try { mp.release() } catch (_: Exception) {}
+                }
+                start()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Fallback raw playback failed", e)
         }
     }
 
@@ -53,10 +67,14 @@ object TockAudioPlayer {
         val appContext = context.applicationContext
         init(appContext)
         val pool = soundPool
+        var played = false
         if (pool != null && tickSoundId != 0 && isTickLoaded) {
             try {
-                pool.play(tickSoundId, 0.65f, 0.65f, 2, 0, 1.28f)
+                played = pool.play(tickSoundId, 0.72f, 0.72f, 2, 0, 1.28f) != 0
             } catch (_: Exception) {}
+        }
+        if (!played) {
+            playRawFallback(appContext, R.raw.tick_minute, 0.72f)
         }
     }
 
@@ -66,10 +84,14 @@ object TockAudioPlayer {
         val appContext = context.applicationContext
         init(appContext)
         val pool = soundPool
+        var played = false
         if (pool != null && tickSoundId != 0 && isTickLoaded) {
             try {
-                pool.play(tickSoundId, 0.42f, 0.42f, 1, 0, 1.0f)
+                played = pool.play(tickSoundId, 0.50f, 0.50f, 1, 0, 1.0f) != 0
             } catch (_: Exception) {}
+        }
+        if (!played) {
+            playRawFallback(appContext, R.raw.tick_minute, 0.50f)
         }
     }
 
@@ -83,32 +105,11 @@ object TockAudioPlayer {
         val pool = soundPool
         if (pool != null && tickSoundId != 0 && isTickLoaded) {
             try {
-                val streamId = pool.play(tickSoundId, 0.48f, 0.48f, 1, 0, 1.0f)
-                if (streamId != 0) played = true
+                played = pool.play(tickSoundId, 0.55f, 0.55f, 1, 0, 1.0f) != 0
             } catch (_: Exception) {}
         }
-
         if (!played) {
-            try {
-                val afd = appContext.assets.openFd("audio/tock_minute_tick.wav")
-                MediaPlayer().apply {
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                    setVolume(0.48f, 0.48f)
-                    prepare()
-                    setOnCompletionListener { mp ->
-                        try { mp.release() } catch (_: Exception) {}
-                    }
-                    start()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Fallback minute tick playback failed", e)
-            }
+            playRawFallback(appContext, R.raw.tick_minute, 0.55f)
         }
     }
 
@@ -125,32 +126,11 @@ object TockAudioPlayer {
         val pool = soundPool
         if (pool != null && hourSoundId != 0 && isHourLoaded) {
             try {
-                val streamId = pool.play(hourSoundId, 0.52f, 0.52f, 1, 0, 1.0f)
-                if (streamId != 0) played = true
+                played = pool.play(hourSoundId, 0.65f, 0.65f, 1, 0, 1.0f) != 0
             } catch (_: Exception) {}
         }
-
         if (!played) {
-            try {
-                val afd = appContext.assets.openFd("audio/tock_hour_tick.wav")
-                MediaPlayer().apply {
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                    setVolume(0.52f, 0.52f)
-                    prepare()
-                    setOnCompletionListener { mp ->
-                        try { mp.release() } catch (_: Exception) {}
-                    }
-                    start()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Fallback hour tick playback failed", e)
-            }
+            playRawFallback(appContext, R.raw.chime_hour, 0.65f)
         }
     }
 
