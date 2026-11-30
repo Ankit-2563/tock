@@ -62,10 +62,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -531,10 +535,35 @@ private fun HotAppsPager(
                     .graphicsLayer {
                         scaleX = dragScale
                         scaleY = dragScale
-                        shadowElevation = 24f
-                        shape = RoundedCornerShape(cornerRadius)
-                        clip = true
                     }
+                    .drawBehind {
+                        val shadowColor = Color.Black.copy(alpha = 0.04f).toArgb()
+                        val offsetPx = 8.dp.toPx()
+                        val blurPx = 12.dp.toPx()
+                        val cornerPx = cornerRadius.toPx()
+                        drawIntoCanvas { canvas ->
+                            val paint = Paint().apply {
+                                asFrameworkPaint().apply {
+                                    isAntiAlias = true
+                                    color = shadowColor
+                                    maskFilter = android.graphics.BlurMaskFilter(
+                                        blurPx,
+                                        android.graphics.BlurMaskFilter.Blur.NORMAL
+                                    )
+                                }
+                            }
+                            canvas.drawRoundRect(
+                                left = offsetPx,
+                                top = offsetPx,
+                                right = size.width + offsetPx,
+                                bottom = size.height + offsetPx,
+                                radiusX = cornerPx,
+                                radiusY = cornerPx,
+                                paint = paint
+                            )
+                        }
+                    }
+                    .clip(RoundedCornerShape(cornerRadius))
             ) {
                 AppIconBitmap(app = active, cachedBitmap = cachedBitmap)
             }
