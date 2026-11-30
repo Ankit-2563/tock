@@ -48,7 +48,6 @@ jobs:
       - name: Build Linux binary & .deb
         run: |
           cd bridge
-          chmod +x build/build_linux.sh
           pyinstaller --name "tock-bridge" --onefile --noconfirm --paths "tock_bridge" --add-data "tock_bridge:tock_bridge" --hidden-import tray_win_linux --hidden-import apps_linux --hidden-import config --hidden-import crypto --hidden-import discovery --hidden-import server --hidden-import pystray --hidden-import PIL --hidden-import flask --hidden-import cryptography tock_bridge/main.py
           mkdir -p dist/tock-bridge_1.0.0_amd64/DEBIAN dist/tock-bridge_1.0.0_amd64/usr/local/bin dist/tock-bridge_1.0.0_amd64/usr/share/applications
           cp dist/tock-bridge dist/tock-bridge_1.0.0_amd64/usr/local/bin/tock-bridge
