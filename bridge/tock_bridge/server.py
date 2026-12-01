@@ -229,6 +229,36 @@ def pair_status():
     return jsonify({"paired": False})
 
 
+@app.route("/pair", methods=["GET", "POST"])
+def pair_web_fallback():
+    """Loopback-only browser fallback for entering the 6-digit pairing PIN."""
+    if not _is_loopback():
+        return jsonify({"error": "loopback_only"}), 403
+    msg = ""
+    ok = False
+    if request.method == "POST":
+        code = str(request.form.get("pin", "")).strip()
+        ok, msg = confirm_pairing_code(code)
+    status_html = (
+        f'<p style="color:{"#22c55e" if ok else "#ef4444"};font-weight:600">{msg}</p>'
+        if msg else ""
+    )
+    html = f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>Pair Tock Phone</title>
+<style>body{{font-family:system-ui,sans-serif;background:#14191c;color:#f8f7f9;display:flex;justify-content:center;align-items:center;height:100vh;margin:0}}
+.card{{background:#1e252a;padding:28px 32px;border-radius:14px;width:320px;box-shadow:0 12px 32px rgba(0,0,0,.4)}}
+input{{width:100%;box-sizing:border-box;font-size:24px;letter-spacing:6px;text-align:center;padding:10px;border-radius:8px;border:1px solid #3a444c;background:#14191c;color:#fff;margin:14px 0}}
+button{{width:100%;padding:10px;border:0;border-radius:8px;background:#ff4411;color:#fff;font-size:15px;font-weight:600;cursor:pointer}}</style>
+</head><body><div class="card">
+<h2 style="margin:0 0 8px">Pair Tock Phone</h2>
+<p style="margin:0;color:#b0b8bf;font-size:14px">Enter the 6-digit code shown on your phone:</p>
+<form method="post">
+<input name="pin" maxlength="6" inputmode="numeric" autofocus autocomplete="off" placeholder="000000" />
+<button type="submit">Pair Device</button>
+</form>{status_html}</div></body></html>"""
+    return Response(html, mimetype="text/html")
+
+
 @app.get("/apps")
 def get_apps():
     if not config.is_paired():

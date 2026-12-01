@@ -7,6 +7,7 @@ Users click "Enter Pairing Code…" and type the 6-digit code shown on mobile.
 import sys
 import os
 import threading
+import webbrowser
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -14,6 +15,7 @@ import config as cfg_mod
 import discovery
 import server as srv
 import agent_approvals
+import system_stats
 
 config = cfg_mod.config
 
@@ -38,33 +40,84 @@ def _create_icon_image(size=64) -> "Image.Image":
     return img
 
 
+_pin_dialog_lock = threading.Lock()
+
+
 def _prompt_pin_dialog() -> str | None:
     try:
         import tkinter as tk
-        from tkinter import simpledialog
+
+        result = {"code": None}
         root = tk.Tk()
-        root.withdraw()
+        root.title("Pair Tock Phone")
+        root.resizable(False, False)
         root.attributes("-topmost", True)
-        code = simpledialog.askstring(
-            "Pair Tock Phone",
-            "Enter the 6-digit pairing code shown on your phone:",
-            parent=root
-        )
-        root.destroy()
-        return code
+
+        frame = tk.Frame(root, padx=18, pady=14)
+        frame.pack(fill="both", expand=True)
+
+        tk.Label(
+            frame,
+            text="Enter the 6-digit pairing code shown on your phone:",
+        ).pack(anchor="w", pady=(0, 8))
+
+        var = tk.StringVar()
+        entry = tk.Entry(frame, textvariable=var, width=16, font=("Segoe UI", 14), justify="center")
+        entry.pack(fill="x", pady=(0, 12))
+
+        def submit(_event=None):
+            result["code"] = var.get()
+            root.destroy()
+
+        def cancel(_event=None):
+            root.destroy()
+
+        btn_row = tk.Frame(frame)
+        btn_row.pack(fill="x")
+        tk.Button(btn_row, text="Cancel", width=10, command=cancel).pack(side="right", padx=(6, 0))
+        tk.Button(btn_row, text="Pair", width=10, command=submit).pack(side="right")
+
+        root.bind("<Return>", submit)
+        root.bind("<Escape>", cancel)
+        root.protocol("WM_DELETE_WINDOW", cancel)
+
+        # Center on screen and force focus so Windows accepts keyboard input immediately
+        root.update_idletasks()
+        w, h = root.winfo_width(), root.winfo_height()
+        x = (root.winfo_screenwidth() - w) // 2
+        y = (root.winfo_screenheight() - h) // 2
+        root.geometry(f"+{x}+{y}")
+        root.deiconify()
+        root.lift()
+        root.focus_force()
+        entry.focus_set()
+
+        root.mainloop()
+        return result["code"]
     except Exception:
-        return input("Enter 6-digit pairing code from phone: ")
+        if sys.stdin is not None and getattr(sys.stdin, "isatty", lambda: False)():
+            return input("Enter 6-digit pairing code from phone: ")
+        webbrowser.open("http://127.0.0.1:7439/pair")
+        return None
 
 
-def _build_menu():
+def _build_menu(stop_event: threading.Event | None = None):
     paired = config.is_paired()
 
     def enter_pin(icon, item):
-        code = _prompt_pin_dialog()
-        if code:
-            ok, msg = srv.confirm_pairing_code(code)
-            print(msg)
-            icon.menu = _build_menu()
+        def _worker():
+            if not _pin_dialog_lock.acquire(blocking=False):
+                return
+            try:
+                code = _prompt_pin_dialog()
+                if code:
+                    ok, msg = srv.confirm_pairing_code(code)
+                    print(msg)
+                    icon.menu = _build_menu(stop_event)
+            finally:
+                _pin_dialog_lock.release()
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     any_hooks = any(agent_approvals.hooks_status().values())
     hooks_label = (
@@ -75,7 +128,7 @@ def _build_menu():
 
     def toggle_hooks(icon, item):
         agent_approvals.configure_all_hooks(not any(agent_approvals.hooks_status().values()))
-        icon.menu = _build_menu()
+        icon.menu = _build_menu(stop_event)
 
     def test_agent_prompt(icon, item):
         agent_approvals.store.enqueue_test_card(
@@ -90,10 +143,20 @@ def _build_menu():
     def unpair(icon, item):
         config.unpair()
         srv.clear_pending_pair()
-        icon.menu = _build_menu()
+        icon.menu = _build_menu(stop_event)
 
     def quit_app(icon, item):
-        icon.stop()
+        if stop_event is not None:
+            stop_event.set()
+        try:
+            system_stats.monitor.stop()
+        except Exception:
+            pass
+        try:
+            icon.stop()
+        except Exception:
+            pass
+        os._exit(0)
 
     return pystray.Menu(
         pystray.MenuItem(
@@ -140,6 +203,6 @@ def run():
         "tock_bridge",
         icon=_create_icon_image(),
         title="Tock Bridge",
-        menu=_build_menu()
+        menu=_build_menu(stop)
     )
     icon.run()
