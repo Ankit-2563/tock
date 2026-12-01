@@ -10,6 +10,7 @@ Pairing flow (Mobile displays 6-digit PIN -> User enters PIN in Desktop app):
   3. Mobile polls GET /pair_status?pin=482910 -> receives { "paired": true, "session_key": "..." }
 """
 
+import os
 import json
 import sys
 import time
@@ -32,11 +33,12 @@ elif sys.platform == "win32":
 else:
     import apps_linux as _apps_mod
 
+_apps_lock = threading.Lock()
 _app_cache: list = []
 _app_cache_ts: float = 0.0
 _app_cache_fp: str = ""
 _CACHE_TTL = 300.0  # 5 minutes in memory
-_DISK_CACHE = cfg_mod.CONFIG_DIR / "apps_cache_v2.json"
+_DISK_CACHE = cfg_mod.CONFIG_DIR / "apps_cache_v3.json"
 
 # Pending pairing state (set by mobile /pair_init, confirmed by desktop UI)
 _pair_lock = threading.Lock()
@@ -107,32 +109,41 @@ def _save_disk_cache(fp: str, apps: list):
                 for a in apps
             ],
         }
-        _DISK_CACHE.write_text(json.dumps(payload))
+        tmp_path = _DISK_CACHE.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(payload))
+        os.replace(tmp_path, _DISK_CACHE)
     except Exception:
         pass
 
 
 def _get_apps(force_refresh: bool = False):
     global _app_cache, _app_cache_ts, _app_cache_fp
-    now = time.time()
-    current_fp = _apps_mod.discovery_fingerprint() if hasattr(_apps_mod, "discovery_fingerprint") else ""
+    with _apps_lock:
+        now = time.time()
+        current_fp = (
+            _apps_mod.discovery_fingerprint()
+            if hasattr(_apps_mod, "discovery_fingerprint")
+            else ""
+        )
 
-    if not force_refresh:
-        if _app_cache and current_fp == _app_cache_fp and (now - _app_cache_ts) <= _CACHE_TTL:
-            return _app_cache
-        if not _app_cache:
-            disk_fp, disk_apps = _load_disk_cache()
-            if disk_apps and (not current_fp or disk_fp == current_fp):
-                _app_cache = disk_apps
-                _app_cache_fp = disk_fp
-                _app_cache_ts = now
+        if not force_refresh:
+            if _app_cache and current_fp == _app_cache_fp and (now - _app_cache_ts) <= _CACHE_TTL:
                 return _app_cache
+            if not _app_cache:
+                disk_fp, disk_apps = _load_disk_cache()
+                if disk_apps and (not current_fp or disk_fp == current_fp):
+                    _app_cache = disk_apps
+                    _app_cache_fp = disk_fp
+                    _app_cache_ts = now
+                    return _app_cache
 
-    _app_cache = _apps_mod.list_apps()
-    _app_cache_fp = current_fp
-    _app_cache_ts = now
-    _save_disk_cache(current_fp, _app_cache)
-    return _app_cache
+        discovered = _apps_mod.list_apps()
+        _app_cache = discovered
+        _app_cache_fp = current_fp
+        _app_cache_ts = now
+        if discovered:
+            _save_disk_cache(current_fp, discovered)
+        return _app_cache
 
 
 def _apply_saved_order(apps: list, saved_order: list[str]) -> list:

@@ -25,6 +25,24 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+import kotlin.math.roundToInt
+
+/**
+ * Pure helper mapping [volumeFraction] (0f..1f) and [isMuted] to speaker micro-interaction tier:
+ * - 0: muted / 0 volume (diagonal cross line)
+ * - 1: low range (1 wave)
+ * - 2: medium range (2 waves)
+ * - 3: full/high range (3 waves)
+ */
+fun volumeWaveLevel(volumeFraction: Float, isMuted: Boolean): Int {
+    if (isMuted || volumeFraction <= 0.005f) return 0
+    return when {
+        volumeFraction <= 0.34f -> 1
+        volumeFraction <= 0.70f -> 2
+        else -> 3
+    }
+}
+
 /**
  * Receives Spotify ("Device Broadcast Status") & standard Android media metadata broadcasts
  * without requiring NotificationListenerService (which triggers Play Protect fraud blocks on sideload).
@@ -48,6 +66,8 @@ data class MediaUiState(
     val durationMs: Long = 0L,
     val lastPositionUpdateMs: Long = 0L,
     val volumeFraction: Float = 0.7f,
+    val isMuted: Boolean = false,
+    val preMuteVolumeFraction: Float = 0.7f,
     val outputDeviceName: String = Build.MODEL ?: "Phone"
 ) {
     fun currentPositionMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
@@ -66,6 +86,9 @@ object TockMediaRepository {
     private val artCache = object : LruCache<String, ImageBitmap>(32) {}
     private var receiverRegistered = false
     private val dynamicReceiver = TockSpotifyReceiver()
+    @Volatile
+    private var lastVolumeInteractionMs: Long = 0L
+    private var lastAppliedStreamStep: Int = -1
 
     fun ensureRegistered(context: Context) {
         val appCtx = context.applicationContext
@@ -213,21 +236,72 @@ object TockMediaRepository {
         )
     }
 
-    fun setVolumeFraction(context: Context, fraction: Float) {
+    fun setVolumeFraction(context: Context, fraction: Float): Boolean {
+        val clamped = fraction.coerceIn(0f, 1f)
+        lastVolumeInteractionMs = SystemClock.elapsedRealtime()
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val target = (fraction.coerceIn(0f, 1f) * max).toInt()
-        am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-        _state.value = _state.value.copy(volumeFraction = fraction.coerceIn(0f, 1f))
+        val target = (clamped * max).roundToInt().coerceIn(0, max)
+        val stepChanged = target != lastAppliedStreamStep
+        if (stepChanged || am.getStreamVolume(AudioManager.STREAM_MUSIC) != target) {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            lastAppliedStreamStep = target
+        }
+        val cur = _state.value
+        val mutedNow = clamped <= 0.005f
+        _state.value = cur.copy(
+            volumeFraction = clamped,
+            isMuted = mutedNow,
+            preMuteVolumeFraction = if (!mutedNow) clamped else cur.preMuteVolumeFraction
+        )
+        return stepChanged
     }
 
-    fun refreshVolumeAndDevice(context: Context) {
+    fun toggleMute(context: Context): Boolean {
+        lastVolumeInteractionMs = SystemClock.elapsedRealtime()
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = _state.value
+        val currentlyMuted = cur.isMuted || cur.volumeFraction <= 0.005f
+        return if (currentlyMuted) {
+            val restore = cur.preMuteVolumeFraction.takeIf { it > 0.02f } ?: 0.5f
+            val target = (restore * max).roundToInt().coerceIn(1, max)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            lastAppliedStreamStep = target
+            _state.value = cur.copy(
+                volumeFraction = restore,
+                isMuted = false,
+                preMuteVolumeFraction = restore
+            )
+            false
+        } else {
+            val saved = cur.volumeFraction.takeIf { it > 0.02f } ?: 0.5f
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+            lastAppliedStreamStep = 0
+            _state.value = cur.copy(
+                volumeFraction = 0f,
+                isMuted = true,
+                preMuteVolumeFraction = saved
+            )
+            true
+        }
+    }
+
+    fun refreshVolumeAndDevice(context: Context, forceVolumeSync: Boolean = false) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val isActive = am.isMusicActive
         val cur = _state.value
+        val recentlyTouched = (SystemClock.elapsedRealtime() - lastVolumeInteractionMs) < 2_500L
+        val sysVolume = if (forceVolumeSync || !recentlyTouched) readVolumeFraction(am) else cur.volumeFraction
+        val sysMuted = if (forceVolumeSync || !recentlyTouched) sysVolume <= 0.005f else cur.isMuted
+        if (forceVolumeSync || !recentlyTouched) {
+            lastAppliedStreamStep = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        }
         _state.value = cur.copy(
             isPlaying = if (!cur.hasTrackMetadata) isActive else cur.isPlaying,
-            volumeFraction = readVolumeFraction(am),
+            volumeFraction = sysVolume,
+            isMuted = sysMuted,
+            preMuteVolumeFraction = if (!sysMuted && sysVolume > 0.02f) sysVolume else cur.preMuteVolumeFraction,
             outputDeviceName = resolveOutputDeviceName(am)
         )
     }

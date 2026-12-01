@@ -32,62 +32,88 @@ class RemoteApp:
     path: str    # Exec command without % field codes
 
 
-def _desktop_dirs() -> list[Path]:
-    dirs: list[Path] = []
+_DEFAULT_DATA_DIRS = (
+    "/usr/local/share",
+    "/usr/share",
+    "/var/lib/snapd/desktop",
+    "/var/lib/flatpak/exports/share",
+)
+
+
+def _data_bases() -> list[Path]:
+    bases: list[Path] = []
     xdg_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share"))
-    dirs.append(xdg_home / "applications")
-    dirs.append(Path.home() / ".local/share/flatpak/exports/share/applications")
+    bases.append(xdg_home)
+    bases.append(Path.home() / ".local/share/flatpak/exports/share")
 
-    xdg_data_dirs = os.environ.get(
-        "XDG_DATA_DIRS",
-        "/usr/local/share:/usr/share:/var/lib/snapd/desktop:/var/lib/flatpak/exports/share",
-    )
-    for raw in xdg_data_dirs.split(":"):
+    env_dirs = os.environ.get("XDG_DATA_DIRS", "")
+    for raw in env_dirs.split(":"):
         if raw.strip():
-            dirs.append(Path(raw.strip()) / "applications")
+            bases.append(Path(raw.strip()))
+    # Always append standard XDG system dirs if not already listed
+    for raw in _DEFAULT_DATA_DIRS:
+        bases.append(Path(raw))
 
-    # Preserve order while deduplicating paths
     seen: set[str] = set()
     unique: list[Path] = []
-    for d in dirs:
-        s = str(d)
+    for b in bases:
+        s = str(b)
         if s not in seen:
             seen.add(s)
-            unique.append(d)
+            unique.append(b)
     return unique
 
 
+def _desktop_dirs() -> list[Path]:
+    return [b / "applications" for b in _data_bases()]
+
+
 def _icon_search_dirs() -> list[Path]:
-    base_data = [
-        Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")),
-        Path.home() / ".local/share/flatpak/exports/share",
-    ]
-    for raw in os.environ.get(
-        "XDG_DATA_DIRS",
-        "/usr/local/share:/usr/share:/var/lib/snapd/desktop:/var/lib/flatpak/exports/share",
-    ).split(":"):
-        if raw.strip():
-            base_data.append(Path(raw.strip()))
+    base_data = _data_bases()
+    preferred_themes = ("Yaru", "Adwaita", "hicolor", "Papirus", "breeze", "elementary")
+    sizes = ("256x256", "128x128", "512x512", "96x96", "64x64", "48x48", "32x32", "scalable")
 
     icon_dirs: list[Path] = []
-    themes = ("hicolor", "Papirus", "Adwaita", "breeze")
-    sizes = ("256x256", "128x128", "64x64", "48x48", "512x512")
+    seen: set[str] = set()
+
+    def add_if_exists(p: Path):
+        sp = str(p)
+        if sp not in seen:
+            try:
+                if p.exists():
+                    seen.add(sp)
+                    icon_dirs.append(p)
+            except OSError:
+                pass
+
     for bd in base_data:
+        icons_root = bd / "icons"
+        themes = list(preferred_themes)
+        try:
+            if icons_root.exists():
+                for child in sorted(icons_root.iterdir(), key=lambda p: p.name.lower()):
+                    if child.is_dir() and child.name not in themes:
+                        themes.append(child.name)
+        except OSError:
+            pass
         for theme in themes:
             for sz in sizes:
-                icon_dirs.append(bd / "icons" / theme / sz / "apps")
-        icon_dirs.append(bd / "pixmaps")
+                add_if_exists(icons_root / theme / sz / "apps")
+                add_if_exists(icons_root / theme / sz / "categories")
+            # Also support <theme>/apps/<size> layouts (used by some Papirus/Breeze packages)
+            for sz in ("128", "64", "48", "scalable"):
+                add_if_exists(icons_root / theme / "apps" / sz)
+        add_if_exists(bd / "pixmaps")
 
-    # Flatpak / distro icons root
-    icon_dirs.append(Path("/usr/share/pixmaps"))
-    return [d for d in icon_dirs if d.exists()]
+    add_if_exists(Path("/usr/share/pixmaps"))
+    return icon_dirs
 
 
 def _find_icon(icon_name: str, icon_dirs: list[Path]) -> str | None:
     if os.path.isabs(icon_name) and os.path.exists(icon_name):
         return icon_name
     for d in icon_dirs:
-        for ext in ("png", "xpm", "jpg"):
+        for ext in ("png", "xpm", "jpg", "svg"):
             p = d / f"{icon_name}.{ext}"
             if p.exists():
                 return str(p)
@@ -100,10 +126,24 @@ def _icon_b64(icon_name: str, icon_dirs: list[Path], size: int = 128) -> str:
     path = _find_icon(icon_name, icon_dirs)
     if not path:
         return ""
+    if path.lower().endswith(".svg"):
+        rsvg = shutil.which("rsvg-convert")
+        if rsvg:
+            try:
+                res = subprocess.run(
+                    [rsvg, "-w", str(size), "-h", str(size), path],
+                    capture_output=True,
+                    timeout=3,
+                )
+                if res.returncode == 0 and res.stdout:
+                    return base64.b64encode(res.stdout).decode()
+            except Exception:
+                pass
+        return ""
     try:
         img = Image.open(path).convert("RGBA").resize((size, size))
         buf = io.BytesIO()
-        img.save(buf, format="PNG")
+        img.save(buf, format="PNG", optimize=True)
         return base64.b64encode(buf.getvalue()).decode()
     except Exception:
         return ""
@@ -126,25 +166,35 @@ def _parse_desktop(path: Path, icon_dirs: list[Path]) -> RemoteApp | None:
         return None
 
     try_exec = cfg.get(sect, "TryExec", fallback="").strip()
-    if try_exec and not (os.path.isabs(try_exec) and os.path.exists(try_exec)) and not shutil.which(try_exec):
-        return None
+    if try_exec:
+        try:
+            te_bin = shlex.split(try_exec)[0]
+        except ValueError:
+            te_bin = try_exec.split()[0]
+        if not (os.path.isabs(te_bin) and os.path.exists(te_bin)) and not shutil.which(te_bin):
+            return None
 
     name = cfg.get(sect, "Name", fallback="").strip()
     exec_raw = cfg.get(sect, "Exec", fallback="").strip()
+    dbus_activatable = cfg.get(sect, "DBusActivatable", fallback="false").strip().lower() == "true"
     icon = cfg.get(sect, "Icon", fallback="").strip()
-    if not name or not exec_raw or name.lower() == "tockbridge":
+    if not name or name.lower() == "tockbridge":
         return None
 
-    # Properly parse Exec line with quotes and strip freedesktop % field codes
-    try:
-        tokens = shlex.split(exec_raw)
-    except ValueError:
-        tokens = exec_raw.split()
-    cleaned_tokens = [t for t in tokens if not (len(t) == 2 and t.startswith("%"))]
-    if not cleaned_tokens:
+    if exec_raw:
+        try:
+            tokens = shlex.split(exec_raw)
+        except ValueError:
+            tokens = exec_raw.split()
+        cleaned_tokens = [t for t in tokens if not (len(t) == 2 and t.startswith("%"))]
+        if not cleaned_tokens:
+            return None
+        exec_cmd = shlex.join(cleaned_tokens)
+    elif dbus_activatable:
+        exec_cmd = f"gtk-launch {shlex.quote(path.name)}"
+    else:
         return None
 
-    exec_cmd = shlex.join(cleaned_tokens)
     app_id = f"linux.{path.stem}"
     return RemoteApp(
         id=app_id,
@@ -172,10 +222,18 @@ def list_apps() -> list[RemoteApp]:
     icon_dirs = _icon_search_dirs()
 
     for d in _desktop_dirs():
-        if not d.exists():
-            continue
         try:
-            files = sorted(d.rglob("*.desktop"), key=lambda p: p.name.lower())
+            if not d.exists():
+                continue
+        except OSError:
+            continue
+        files: list[Path] = []
+        try:
+            for root_dir, dirnames, filenames in os.walk(str(d), followlinks=True):
+                dirnames.sort()
+                for fn in sorted(filenames):
+                    if fn.endswith(".desktop"):
+                        files.append(Path(root_dir) / fn)
         except OSError:
             continue
         for f in files:
@@ -206,5 +264,19 @@ def launch_app(app_id: str, all_apps: list[RemoteApp]) -> bool:
                 )
                 return True
             except Exception:
+                # Fallback to gtk-launch with .desktop stem if direct command fails
+                desktop_id = app.id.removeprefix("linux.") + ".desktop"
+                gtk_launch = shutil.which("gtk-launch")
+                if gtk_launch:
+                    try:
+                        subprocess.Popen(
+                            [gtk_launch, desktop_id],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=True,
+                        )
+                        return True
+                    except Exception:
+                        pass
                 return False
     return False

@@ -12,6 +12,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private const val TIMEOUT_MS = 6_000
+private const val APPS_READ_TIMEOUT_MS = 25_000
 
 data class BridgePingInfo(
     val hostname: String,
@@ -160,6 +161,7 @@ object BridgeClient {
 
                 val url = makeUrl(ip, port, "/apps")
                 val conn = openConn(url, "GET").apply {
+                    readTimeout = APPS_READ_TIMEOUT_MS
                     setRequestProperty("X-Tock-Sig", BridgeCrypto.hmacSign(key, ByteArray(0)))
                 }
 

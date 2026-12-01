@@ -39,11 +39,18 @@ class TestMacDiscovery(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         paths = [a.path for a in apps]
         self.assertEqual(len(paths), len(set(paths)))
-        # Icons retrieved for built-in apps
+        # Icons retrieved for built-in apps and kept compact (~128px PNG, not 2MB raw icns)
         finder = next((a for a in apps if a.name == "Finder"), None)
+        terminal = next((a for a in apps if a.name == "Terminal"), None)
         self.assertIsNotNone(finder)
+        self.assertIsNotNone(terminal)
         if apps_mac.HAS_APPKIT:
-            self.assertTrue(len(finder.icon_b64) > 20)
+            self.assertTrue(20 < len(finder.icon_b64) < 120_000)
+            self.assertTrue(20 < len(terminal.icon_b64) < 120_000)
+
+    def test_unreadable_directory_does_not_crash_discovery(self):
+        with patch.object(Path, "exists", side_effect=PermissionError("denied")):
+            self.assertEqual(apps_mac._collect_app_bundles(), [])
 
     def test_fingerprint_is_stable_when_unchanged(self):
         if sys.platform != "darwin":
@@ -99,6 +106,25 @@ class TestWindowsDiscovery(unittest.TestCase):
             mock_popen.assert_called_once()
             self.assertEqual(mock_popen.call_args[0][0], ["explorer.exe", "shell:AppsFolder\\Calc!App"])
 
+    def test_uwp_manifest_logo_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp)
+            assets = pkg / "Assets"
+            assets.mkdir()
+            img_buf = io.BytesIO()
+            Image.new("RGBA", (64, 64), (0, 128, 255, 255)).save(img_buf, format="PNG")
+            (assets / "Square150x150Logo.scale-200.png").write_bytes(img_buf.getvalue())
+            (pkg / "AppxManifest.xml").write_text(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">'
+                "<Properties><Logo>Assets\\StoreLogo.png</Logo></Properties>"
+                '<Applications><Application Id="App">'
+                '<VisualElements Square150x150Logo="Assets\\Square150x150Logo.png" />'
+                "</Application></Applications></Package>"
+            )
+            b64 = apps_windows._find_uwp_logo_b64(str(pkg))
+            self.assertTrue(len(b64) > 20)
+
 
 class TestLinuxDiscovery(unittest.TestCase):
     def test_xdg_discovery_dedup_icons_and_dynamic_update(self):
@@ -118,9 +144,12 @@ class TestLinuxDiscovery(unittest.TestCase):
             Image.new("RGBA", (32, 32), (255, 0, 0, 255)).save(img_buf, format="PNG")
             (icon_dir / "firefox.png").write_bytes(img_buf.getvalue())
 
-            # System entries
+            # System entries including DBusActivatable built-in app without Exec
             (sys_apps / "firefox.desktop").write_text(
                 "[Desktop Entry]\nType=Application\nName=Firefox System\nExec=/usr/bin/firefox %u\nIcon=firefox\n"
+            )
+            (sys_apps / "org.gnome.Terminal.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Terminal\nDBusActivatable=true\nIcon=utilities-terminal\n"
             )
             (sys_apps / "hidden.desktop").write_text(
                 "[Desktop Entry]\nType=Application\nName=HiddenHelper\nExec=/bin/true\nNoDisplay=true\n"
@@ -134,13 +163,16 @@ class TestLinuxDiscovery(unittest.TestCase):
                 "XDG_DATA_HOME": str(user_data),
                 "XDG_DATA_DIRS": str(sys_data),
             }
-            with patch.dict(os.environ, env):
-                fp1 = apps_linux.discovery_fingerprint()
+            with (
+                patch.object(apps_linux, "_DEFAULT_DATA_DIRS", ()),
+                patch.dict(os.environ, env),
+            ):
+                apps_linux.discovery_fingerprint()
                 apps = apps_linux.list_apps()
-                self.assertEqual(len(apps), 1)
-                self.assertEqual(apps[0].name, "Firefox Custom")
+                self.assertEqual([a.name for a in apps], ["Firefox Custom", "Terminal"])
                 self.assertEqual(apps[0].path, "/opt/firefox/ff")
                 self.assertTrue(len(apps[0].icon_b64) > 10)
+                self.assertEqual(apps[1].path, "gtk-launch org.gnome.Terminal.desktop")
 
                 # Adding a new app updates directory mtime -> fingerprint changes
                 os.utime(sys_apps, (1000, 1000))
@@ -153,7 +185,7 @@ class TestLinuxDiscovery(unittest.TestCase):
                 self.assertNotEqual(fp_before, fp_after)
 
                 apps2 = apps_linux.list_apps()
-                self.assertEqual([a.name for a in apps2], ["Calculator", "Firefox Custom"])
+                self.assertEqual([a.name for a in apps2], ["Calculator", "Firefox Custom", "Terminal"])
                 # Missing icon handled gracefully as empty string
                 calc = next(a for a in apps2 if a.name == "Calculator")
                 self.assertEqual(calc.icon_b64, "")

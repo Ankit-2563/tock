@@ -17,6 +17,10 @@ from pathlib import Path
 try:
     from AppKit import (
         NSBitmapImageRep,
+        NSCalibratedRGBColorSpace,
+        NSCompositingOperationCopy,
+        NSGraphicsContext,
+        NSImageInterpolationHigh,
         NSPNGFileType,
         NSWorkspace,
     )
@@ -42,15 +46,17 @@ _SEARCH_ROOTS = [
     (Path("/Applications"), 2),
     (Path.home() / "Applications", 2),
     (Path("/System/Applications"), 2),
+    (Path("/System/Cryptexes/App/System/Applications"), 2),
 ]
 
 _EXTRA_BUNDLES = [
     Path("/System/Library/CoreServices/Finder.app"),
+    Path("/System/Library/CoreServices/Applications/Keychain Access.app"),
 ]
 
 
 def _icon_to_png_b64(app_path: str, size: int = 128) -> str:
-    """Extract the app icon and return it as a base64-encoded PNG."""
+    """Render the app icon cleanly at size x size pixels and return base64 PNG."""
     if not HAS_APPKIT:
         return ""
     try:
@@ -59,13 +65,37 @@ def _icon_to_png_b64(app_path: str, size: int = 128) -> str:
         if icon is None:
             return ""
         icon.setSize_((size, size))
+
+        rep = NSBitmapImageRep.alloc().initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel_(
+            None, size, size, 8, 4, True, False, NSCalibratedRGBColorSpace, 0, 0
+        )
+        if rep is not None:
+            ctx = NSGraphicsContext.graphicsContextWithBitmapImageRep_(rep)
+            if ctx is not None:
+                NSGraphicsContext.saveGraphicsState()
+                try:
+                    NSGraphicsContext.setCurrentContext_(ctx)
+                    ctx.setImageInterpolation_(NSImageInterpolationHigh)
+                    icon.drawInRect_fromRect_operation_fraction_(
+                        ((0, 0), (size, size)),
+                        ((0, 0), (0, 0)),
+                        NSCompositingOperationCopy,
+                        1.0,
+                    )
+                finally:
+                    NSGraphicsContext.restoreGraphicsState()
+                png_data = rep.representationUsingType_properties_(NSPNGFileType, None)
+                if png_data:
+                    return base64.b64encode(bytes(png_data)).decode()
+
+        # Fallback if explicit bitmap context could not be allocated
         tiff = icon.TIFFRepresentation()
         if tiff is None:
             return ""
-        rep = NSBitmapImageRep.imageRepWithData_(tiff)
-        if rep is None:
+        fallback_rep = NSBitmapImageRep.imageRepWithData_(tiff)
+        if fallback_rep is None:
             return ""
-        png_data = rep.representationUsingType_properties_(NSPNGFileType, None)
+        png_data = fallback_rep.representationUsingType_properties_(NSPNGFileType, None)
         if png_data:
             return base64.b64encode(bytes(png_data)).decode()
     except Exception:
@@ -99,26 +129,34 @@ def _collect_app_bundles() -> list[Path]:
     candidates: list[Path] = []
 
     def walk_dir(directory: Path, depth: int):
-        if depth <= 0 or not directory.exists():
+        if depth <= 0:
             return
         try:
+            if not directory.exists():
+                return
             entries = sorted(directory.iterdir(), key=lambda p: p.name.lower())
         except OSError:
             return
         for entry in entries:
-            if entry.name.startswith("."):
+            try:
+                if entry.name.startswith("."):
+                    continue
+                if entry.suffix == ".app":
+                    candidates.append(entry)
+                elif entry.is_dir() and not entry.is_symlink() and depth > 1:
+                    walk_dir(entry, depth - 1)
+            except OSError:
                 continue
-            if entry.suffix == ".app":
-                candidates.append(entry)
-            elif entry.is_dir() and not entry.is_symlink() and depth > 1:
-                walk_dir(entry, depth - 1)
 
     for root, max_depth in _SEARCH_ROOTS:
         walk_dir(root, max_depth)
 
     for extra in _EXTRA_BUNDLES:
-        if extra.exists():
-            candidates.append(extra)
+        try:
+            if extra.exists():
+                candidates.append(extra)
+        except OSError:
+            continue
 
     return candidates
 
@@ -131,6 +169,7 @@ def discovery_fingerprint() -> str:
         Path.home() / "Applications",
         Path("/System/Applications"),
         Path("/System/Applications/Utilities"),
+        Path("/System/Cryptexes/App/System/Applications"),
     ]
     for d in dirs:
         try:
