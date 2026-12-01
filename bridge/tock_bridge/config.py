@@ -75,6 +75,13 @@ class Config:
         self._data["pinned_apps"] = apps
         _save(self._data)
 
+    def get_app_order(self) -> list[str]:
+        return list(self._data.get("app_order", []))
+
+    def set_app_order(self, ids: list[str]):
+        self._data["app_order"] = list(ids)
+        _save(self._data)
+
     def is_paired(self) -> bool:
         return bool(self._data.get("paired", False))
 

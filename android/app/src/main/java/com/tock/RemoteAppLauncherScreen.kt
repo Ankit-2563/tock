@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,10 +49,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,12 +61,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
@@ -94,16 +95,15 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
-private const val GRID_PAGE_SIZE = 8 // 4 x 2 per page matching Figma No Drama Hot Apps
+internal const val HOT_APPS_PAGE_SIZE = 8 // 4 x 2 per page matching Figma No Drama Hot Apps
 
 /**
  * "No Drama Hot Apps" screen matching the 874x402 Figma layout:
  * - #FEFEFE clean background
  * - Centered 4x2 grid of squircle app icons with cached bitmaps (no frames, no labels)
  * - Centered pagination dots at bottom (#6C6C70 active, #EBEBF0 inactive)
- * - Long-press and drag to rearrange icons (including across pages via edge dwell)
+ * - Native home-screen hold-and-drag rearranging across and within pages
  * - Automatic WiFi discovery & reconnection after first pair
- * - Mobile-generated 6-digit pairing code entered on the laptop app
  */
 @Composable
 fun RemoteAppLauncherScreen(
@@ -136,8 +136,19 @@ fun RemoteAppLauncherScreen(
     ) {
         val scale = min(maxWidth.value / 874f, maxHeight.value / 402f).coerceAtLeast(0.45f)
 
+        // Key by branch identity (not payload equality) so updating BridgeState.Ready.apps
+        // on reorder or background refresh never unmounts HotAppsPager or resets its page!
         AnimatedContent(
             targetState = state,
+            contentKey = { s ->
+                when (s) {
+                    is BridgeState.Discovering -> "discovering"
+                    is BridgeState.ShowingPairingCode -> "pair_${s.pin}"
+                    is BridgeState.LoadingApps -> "loading"
+                    is BridgeState.Ready -> "ready"
+                    is BridgeState.Error -> "error"
+                }
+            },
             transitionSpec = {
                 fadeIn(tween(TockMotion.SCREEN_ENTER_MS, easing = TockMotion.AppleEase)) togetherWith
                     fadeOut(tween(TockMotion.SCREEN_EXIT_MS, easing = TockMotion.AppleEase))
@@ -180,11 +191,12 @@ fun RemoteAppLauncherScreen(
                             }
                         },
                         onAppsReordered = { reordered ->
+                            BridgeStateHolder.update(
+                                BridgeState.Ready(s.ip, s.port, reordered, s.deviceName)
+                            )
                             scope.launch {
                                 BridgeCache.saveApps(context, reordered)
-                                BridgeStateHolder.update(
-                                    BridgeState.Ready(s.ip, s.port, reordered, s.deviceName)
-                                )
+                                BridgeClient.reorderApps(context, reordered.map { it.id })
                             }
                         },
                         onUnpair = {
@@ -344,79 +356,130 @@ private fun PairingCodePanel(
     }
 }
 
+/**
+ * Pure helper computing target index when moving an app onto [targetPage].
+ * Keeps items cleanly packed without empty holes or page-1 resets.
+ */
+internal fun moveAppToPage(
+    orderedApps: MutableList<BridgeApp>,
+    appId: String,
+    targetPage: Int,
+    movingForward: Boolean
+): Boolean {
+    val fromIdx = orderedApps.indexOfFirst { it.id == appId }
+    if (fromIdx == -1 || orderedApps.isEmpty()) return false
+
+    val maxPage = ((orderedApps.size - 1) / HOT_APPS_PAGE_SIZE).coerceAtLeast(0)
+    val clampedPage = targetPage.coerceIn(0, maxPage)
+
+    val item = orderedApps.removeAt(fromIdx)
+    val desiredIdx = if (movingForward) {
+        (clampedPage * HOT_APPS_PAGE_SIZE).coerceIn(0, orderedApps.size)
+    } else {
+        (clampedPage * HOT_APPS_PAGE_SIZE + HOT_APPS_PAGE_SIZE - 1).coerceIn(0, orderedApps.size)
+    }
+    orderedApps.add(desiredIdx, item)
+    return true
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HotAppsPager(
+internal fun HotAppsPager(
     apps: List<BridgeApp>,
-    scale: Float,
+    scale: Float = 1f,
+    initialPage: Int = 0,
+    pagerState: PagerState = rememberPagerState(
+        initialPage = initialPage,
+        pageCount = { ((apps.size + HOT_APPS_PAGE_SIZE - 1) / HOT_APPS_PAGE_SIZE).coerceAtLeast(1) }
+    ),
     onAppTap: (BridgeApp) -> Unit,
     onAppsReordered: (List<BridgeApp>) -> Unit,
-    onUnpair: () -> Unit
+    onUnpair: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
 
     val orderedApps = remember { mutableStateListOf<BridgeApp>() }
+    // Sync external list changes while never snapping during active drag/settling
+    var draggingApp by remember { mutableStateOf<BridgeApp?>(null) }
+    var settlingApp by remember { mutableStateOf<BridgeApp?>(null) }
+
     LaunchedEffect(apps) {
-        if (orderedApps.map { it.id } != apps.map { it.id }) {
-            orderedApps.clear()
-            orderedApps.addAll(apps)
+        if (draggingApp == null && settlingApp == null) {
+            val incomingIds = apps.map { it.id }
+            val currentIds = orderedApps.map { it.id }
+            if (incomingIds != currentIds) {
+                orderedApps.clear()
+                orderedApps.addAll(apps)
+            }
         }
     }
 
-    val pages = remember(orderedApps.toList()) { orderedApps.chunked(GRID_PAGE_SIZE) }
-    val pagerState = rememberPagerState { pages.size.coerceAtLeast(1) }
+    val pages by remember {
+        derivedStateOf { orderedApps.chunked(HOT_APPS_PAGE_SIZE) }
+    }
+
+    // Clamp current page only if total pages shrank below currentPage (never reset to 0!)
+    LaunchedEffect(pages.size) {
+        val lastIdx = (pages.size - 1).coerceAtLeast(0)
+        if (pagerState.currentPage > lastIdx) {
+            pagerState.animateScrollToPage(lastIdx)
+        }
+    }
+
     val iconSize = (104f * scale).coerceAtLeast(64f).dp
     val cornerRadius = (22f * scale).dp
     val rowSpacing = (36f * scale).coerceAtLeast(18f).dp
     val horizontalPad = (56f * scale).dp
     val dotSize = (12f * scale).coerceAtLeast(7f).dp
 
-    // Cross-page drag state tracked by app.id
-    var draggingApp by remember { mutableStateOf<BridgeApp?>(null) }
+    // Track drag pointer and container geometry in state read inside layout/draw blocks
     var dragPointerRoot by remember { mutableStateOf(Offset.Zero) }
     var grabOffsetFromCenter by remember { mutableStateOf(Offset.Zero) }
     var containerRootOrigin by remember { mutableStateOf(Offset.Zero) }
     var containerWidthPx by remember { mutableFloatStateOf(0f) }
 
-    // Slot rects in root coordinates for the active page
+    // Drop settling animations (smooth spring settle into target slot instead of abrupt pop)
+    val settleOffsetAnim = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val overlayScaleAnim = remember { Animatable(1f) }
+    val overlayShadowAnim = remember { Animatable(0f) }
+
+    // Slot bounds in root coordinates keyed by global slot index (only for active page)
     val slotRects = remember { mutableStateMapOf<Int, Rect>() }
 
     // Edge-dwell direction: -1 = previous page, +1 = next page, 0 = none
-    val edgeThresholdPx = with(density) { 52.dp.toPx() }
-    val edgeDirection = remember(draggingApp, dragPointerRoot, containerWidthPx, pagerState.currentPage, pages.size) {
-        if (draggingApp == null || containerWidthPx <= 0f) {
-            0
-        } else {
-            val localX = dragPointerRoot.x - containerRootOrigin.x
-            when {
-                localX < edgeThresholdPx && pagerState.currentPage > 0 -> -1
-                localX > containerWidthPx - edgeThresholdPx && pagerState.currentPage < pages.lastIndex -> 1
-                else -> 0
+    val edgeThresholdPx = with(density) { 56.dp.toPx() }
+    val edgeDirection by remember {
+        derivedStateOf {
+            if (draggingApp == null || containerWidthPx <= 0f) {
+                0
+            } else {
+                val localX = dragPointerRoot.x - containerRootOrigin.x
+                when {
+                    localX < edgeThresholdPx && pagerState.currentPage > 0 -> -1
+                    localX > containerWidthPx - edgeThresholdPx && pagerState.currentPage < pages.lastIndex -> 1
+                    else -> 0
+                }
             }
         }
     }
 
     // Auto-flip page when holding dragged icon near left/right edge
-    LaunchedEffect(edgeDirection, draggingApp?.id) {
+    LaunchedEffect(edgeDirection, pagerState.currentPage, draggingApp?.id) {
         val active = draggingApp ?: return@LaunchedEffect
         if (edgeDirection == 0) return@LaunchedEffect
 
-        delay(420L)
-        val targetPage = (pagerState.currentPage + edgeDirection).coerceIn(0, pages.lastIndex)
+        delay(380L)
+        val targetPage = (pagerState.currentPage + edgeDirection).coerceIn(0, (pages.size - 1).coerceAtLeast(0))
         if (targetPage != pagerState.currentPage) {
-            val fromIdx = orderedApps.indexOfFirst { it.id == active.id }
-            if (fromIdx != -1) {
-                val targetSlot = if (edgeDirection > 0) {
-                    (targetPage * GRID_PAGE_SIZE).coerceAtMost(orderedApps.lastIndex)
-                } else {
-                    ((targetPage + 1) * GRID_PAGE_SIZE - 1).coerceAtMost(orderedApps.lastIndex)
-                }
-                if (fromIdx != targetSlot) {
-                    val item = orderedApps.removeAt(fromIdx)
-                    orderedApps.add(targetSlot, item)
-                }
-            }
+            moveAppToPage(
+                orderedApps = orderedApps,
+                appId = active.id,
+                targetPage = targetPage,
+                movingForward = edgeDirection > 0
+            )
             slotRects.clear()
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             pagerState.animateScrollToPage(
@@ -426,20 +489,19 @@ private fun HotAppsPager(
         }
     }
 
-    // Hit-test pointer against slots on the current page
     fun maybeSwapWithHoveredSlot(pointerRoot: Offset) {
         val active = draggingApp ?: return
+        if (pagerState.isScrollInProgress) return
         val currentIdx = orderedApps.indexOfFirst { it.id == active.id }
         if (currentIdx == -1) return
 
-        val pageStart = pagerState.currentPage * GRID_PAGE_SIZE
-        val pageEnd = (pageStart + GRID_PAGE_SIZE).coerceAtMost(orderedApps.size)
+        val pageStart = pagerState.currentPage * HOT_APPS_PAGE_SIZE
+        val pageEnd = (pageStart + HOT_APPS_PAGE_SIZE).coerceAtMost(orderedApps.size)
 
         for (slotIdx in pageStart until pageEnd) {
             if (slotIdx == currentIdx) continue
             val rect = slotRects[slotIdx] ?: continue
-            // Shrink hit box slightly to prevent jittery back-and-forth swaps at boundaries
-            val inset = rect.width * 0.12f
+            val inset = rect.width * 0.10f
             val hitRect = Rect(
                 rect.left + inset,
                 rect.top + inset,
@@ -456,7 +518,7 @@ private fun HotAppsPager(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .onGloballyPositioned { coords ->
                 containerRootOrigin = coords.positionInRoot()
@@ -465,17 +527,22 @@ private fun HotAppsPager(
     ) {
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = draggingApp == null,
+            userScrollEnabled = draggingApp == null && settlingApp == null,
+            key = { page -> page },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = (36f * scale).dp)
+                .testTag("hot_apps_pager")
         ) { page ->
             val pageApps = pages.getOrElse(page) { emptyList() }
-            val pageStartIndex = page * GRID_PAGE_SIZE
+            val pageStartIndex = page * HOT_APPS_PAGE_SIZE
+            val hiddenId = draggingApp?.id ?: settlingApp?.id
+
             HotAppsPageGrid(
                 apps = pageApps,
                 pageStartIndex = pageStartIndex,
-                draggingAppId = draggingApp?.id,
+                hiddenAppId = hiddenId,
+                isAnyDragging = draggingApp != null,
                 iconSize = iconSize,
                 cornerRadius = cornerRadius,
                 rowSpacing = rowSpacing,
@@ -487,86 +554,91 @@ private fun HotAppsPager(
                 },
                 onDragStart = { app, pointerRoot, centerOffset ->
                     draggingApp = app
+                    settlingApp = null
                     dragPointerRoot = pointerRoot
                     grabOffsetFromCenter = centerOffset
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    scope.launch {
+                        overlayScaleAnim.animateTo(
+                            1.14f,
+                            spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
+                        )
+                    }
+                    scope.launch {
+                        overlayShadowAnim.animateTo(1f, tween(160))
+                    }
                 },
                 onDrag = { delta ->
                     dragPointerRoot += delta
                     maybeSwapWithHoveredSlot(dragPointerRoot)
                 },
                 onDragEnd = {
-                    if (draggingApp != null) {
-                        draggingApp = null
-                        onAppsReordered(orderedApps.toList())
+                    val active = draggingApp ?: return@HotAppsPageGrid
+                    val iconSizePx = with(density) { iconSize.toPx() }
+                    val releaseTopLeft = Offset(
+                        x = (dragPointerRoot.x - containerRootOrigin.x) - grabOffsetFromCenter.x - iconSizePx / 2f,
+                        y = (dragPointerRoot.y - containerRootOrigin.y) - grabOffsetFromCenter.y - iconSizePx / 2f
+                    )
+                    val finalIdx = orderedApps.indexOfFirst { it.id == active.id }
+                    val targetRect = slotRects[finalIdx]
+                    val targetTopLeft = if (targetRect != null) {
+                        Offset(
+                            x = targetRect.left - containerRootOrigin.x,
+                            y = targetRect.top - containerRootOrigin.y
+                        )
+                    } else {
+                        releaseTopLeft
+                    }
+
+                    // Keep current pager page and smoothly spring the floating icon into its final slot
+                    val reorderedSnapshot = orderedApps.toList()
+                    draggingApp = null
+                    settlingApp = active
+                    onAppsReordered(reorderedSnapshot)
+
+                    scope.launch {
+                        settleOffsetAnim.snapTo(releaseTopLeft)
+                        launch {
+                            overlayScaleAnim.animateTo(
+                                1.0f,
+                                spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+                            )
+                        }
+                        launch {
+                            overlayShadowAnim.animateTo(0f, tween(180))
+                        }
+                        settleOffsetAnim.animateTo(
+                            targetTopLeft,
+                            spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)
+                        )
+                        settlingApp = null
                     }
                 },
                 onAppTap = onAppTap
             )
         }
 
-        // Floating dragged icon overlay (renders above pager so it crosses pages seamlessly)
-        draggingApp?.let { active ->
+        // Floating overlay for active drag OR drop-settling animation
+        val overlayApp = draggingApp ?: settlingApp
+        if (overlayApp != null) {
             val iconSizePx = with(density) { iconSize.toPx() }
-            val dragScale by animateFloatAsState(
-                targetValue = 1.16f,
-                animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-                label = "floatingDragScale"
-            )
-            val topLeftInContainer = Offset(
-                x = (dragPointerRoot.x - containerRootOrigin.x) - grabOffsetFromCenter.x - iconSizePx / 2f,
-                y = (dragPointerRoot.y - containerRootOrigin.y) - grabOffsetFromCenter.y - iconSizePx / 2f
-            )
-            val cachedBitmap = remember(active.id, active.iconBase64) {
-                BridgeCache.getCachedIcon(active.id, active.iconBase64)
-            }
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .zIndex(50f)
-                    .offset {
-                        IntOffset(
-                            topLeftInContainer.x.roundToInt(),
-                            topLeftInContainer.y.roundToInt()
+            FloatingDragIcon(
+                app = overlayApp,
+                iconSize = iconSize,
+                cornerRadius = cornerRadius,
+                offsetProvider = {
+                    if (draggingApp != null) {
+                        Offset(
+                            x = (dragPointerRoot.x - containerRootOrigin.x) - grabOffsetFromCenter.x - iconSizePx / 2f,
+                            y = (dragPointerRoot.y - containerRootOrigin.y) - grabOffsetFromCenter.y - iconSizePx / 2f
                         )
+                    } else {
+                        settleOffsetAnim.value
                     }
-                    .size(iconSize)
-                    .graphicsLayer {
-                        scaleX = dragScale
-                        scaleY = dragScale
-                    }
-                    .drawBehind {
-                        val shadowColor = Color.Black.copy(alpha = 0.04f).toArgb()
-                        val offsetPx = 8.dp.toPx()
-                        val blurPx = 12.dp.toPx()
-                        val cornerPx = cornerRadius.toPx()
-                        drawIntoCanvas { canvas ->
-                            val paint = Paint().apply {
-                                asFrameworkPaint().apply {
-                                    isAntiAlias = true
-                                    color = shadowColor
-                                    maskFilter = android.graphics.BlurMaskFilter(
-                                        blurPx,
-                                        android.graphics.BlurMaskFilter.Blur.NORMAL
-                                    )
-                                }
-                            }
-                            canvas.drawRoundRect(
-                                left = offsetPx,
-                                top = offsetPx,
-                                right = size.width + offsetPx,
-                                bottom = size.height + offsetPx,
-                                radiusX = cornerPx,
-                                radiusY = cornerPx,
-                                paint = paint
-                            )
-                        }
-                    }
-                    .clip(RoundedCornerShape(cornerRadius))
-            ) {
-                AppIconBitmap(app = active, cachedBitmap = cachedBitmap)
-            }
+                },
+                scaleProvider = { overlayScaleAnim.value },
+                shadowAlphaProvider = { 0.04f * overlayShadowAnim.value }
+            )
         }
 
         // Bottom pagination dots (#6C6C70 active, #EBEBF0 inactive) matching Figma
@@ -580,7 +652,8 @@ private fun HotAppsPager(
                     indication = null,
                     onClick = {},
                     onLongClick = onUnpair
-                ),
+                )
+                .testTag("hot_apps_pagination_dots"),
             horizontalArrangement = Arrangement.spacedBy((16f * scale).dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -596,6 +669,7 @@ private fun HotAppsPager(
                         .size(dotSize)
                         .clip(CircleShape)
                         .background(dotColor)
+                        .testTag(if (selected) "hot_apps_dot_active_$idx" else "hot_apps_dot_$idx")
                 )
             }
         }
@@ -603,10 +677,75 @@ private fun HotAppsPager(
 }
 
 @Composable
+private fun FloatingDragIcon(
+    app: BridgeApp,
+    iconSize: Dp,
+    cornerRadius: Dp,
+    offsetProvider: () -> Offset,
+    scaleProvider: () -> Float,
+    shadowAlphaProvider: () -> Float
+) {
+    val cachedBitmap = remember(app.id, app.iconBase64) {
+        BridgeCache.getCachedIcon(app.id, app.iconBase64)
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .zIndex(50f)
+            .offset {
+                val o = offsetProvider()
+                IntOffset(o.x.roundToInt(), o.y.roundToInt())
+            }
+            .size(iconSize)
+            .graphicsLayer {
+                val s = scaleProvider()
+                scaleX = s
+                scaleY = s
+            }
+            .drawBehind {
+                val alpha = shadowAlphaProvider()
+                if (alpha > 0.001f) {
+                    val shadowColor = Color.Black.copy(alpha = alpha).toArgb()
+                    val offsetPx = 8.dp.toPx()
+                    val blurPx = 12.dp.toPx()
+                    val cornerPx = cornerRadius.toPx()
+                    drawIntoCanvas { canvas ->
+                        val paint = Paint().apply {
+                            asFrameworkPaint().apply {
+                                isAntiAlias = true
+                                color = shadowColor
+                                maskFilter = android.graphics.BlurMaskFilter(
+                                    blurPx,
+                                    android.graphics.BlurMaskFilter.Blur.NORMAL
+                                )
+                            }
+                        }
+                        canvas.drawRoundRect(
+                            left = offsetPx,
+                            top = offsetPx,
+                            right = size.width + offsetPx,
+                            bottom = size.height + offsetPx,
+                            radiusX = cornerPx,
+                            radiusY = cornerPx,
+                            paint = paint
+                        )
+                    }
+                }
+            }
+            .clip(RoundedCornerShape(cornerRadius))
+            .testTag("floating_drag_icon_${app.id}")
+    ) {
+        AppIconBitmap(app = app, cachedBitmap = cachedBitmap)
+    }
+}
+
+@Composable
 private fun HotAppsPageGrid(
     apps: List<BridgeApp>,
     pageStartIndex: Int,
-    draggingAppId: String?,
+    hiddenAppId: String?,
+    isAnyDragging: Boolean,
     iconSize: Dp,
     cornerRadius: Dp,
     rowSpacing: Dp,
@@ -632,7 +771,8 @@ private fun HotAppsPageGrid(
         HotAppsRow(
             apps = row1,
             rowStartIndex = pageStartIndex,
-            draggingAppId = draggingAppId,
+            hiddenAppId = hiddenAppId,
+            isAnyDragging = isAnyDragging,
             iconSize = iconSize,
             cornerRadius = cornerRadius,
             lastPositions = lastPositions,
@@ -648,7 +788,8 @@ private fun HotAppsPageGrid(
             HotAppsRow(
                 apps = row2,
                 rowStartIndex = pageStartIndex + 4,
-                draggingAppId = draggingAppId,
+                hiddenAppId = hiddenAppId,
+                isAnyDragging = isAnyDragging,
                 iconSize = iconSize,
                 cornerRadius = cornerRadius,
                 lastPositions = lastPositions,
@@ -666,7 +807,8 @@ private fun HotAppsPageGrid(
 private fun HotAppsRow(
     apps: List<BridgeApp>,
     rowStartIndex: Int,
-    draggingAppId: String?,
+    hiddenAppId: String?,
+    isAnyDragging: Boolean,
     iconSize: Dp,
     cornerRadius: Dp,
     lastPositions: MutableMap<String, Offset>,
@@ -688,8 +830,8 @@ private fun HotAppsRow(
                 key(app.id) {
                     AppIconTile(
                         app = app,
-                        globalIndex = globalIndex,
-                        isHiddenForDrag = draggingAppId == app.id,
+                        isHiddenForDrag = hiddenAppId == app.id,
+                        isAnyDragging = isAnyDragging,
                         iconSize = iconSize,
                         cornerRadius = cornerRadius,
                         lastPositions = lastPositions,
@@ -712,8 +854,8 @@ private fun HotAppsRow(
 @Composable
 private fun AppIconTile(
     app: BridgeApp,
-    globalIndex: Int,
     isHiddenForDrag: Boolean,
+    isAnyDragging: Boolean,
     iconSize: Dp,
     cornerRadius: Dp,
     lastPositions: MutableMap<String, Offset>,
@@ -731,10 +873,17 @@ private fun AppIconTile(
         BridgeCache.getCachedIcon(app.id, app.iconBase64)
     }
 
-    // Smooth spring glide whenever this app moves to a new slot
+    // Smooth spring glide whenever neighboring icons move out of the way
     val glideOffset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
-    var tileRootPos by remember { mutableStateOf(Offset.Zero) }
-    var tileSizePx by remember { mutableFloatStateOf(0f) }
+    val tileRootPosState = remember { mutableStateOf(Offset.Zero) }
+    val tileSizePxState = remember { mutableFloatStateOf(0f) }
+
+    // Subtle neighbor scale polish while rearranging
+    val idleScale by animateFloatAsState(
+        targetValue = if (isAnyDragging && !isHiddenForDrag) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
+        label = "neighborScale"
+    )
 
     Box(
         contentAlignment = Alignment.Center,
@@ -743,8 +892,8 @@ private fun AppIconTile(
             .onGloballyPositioned { coords ->
                 val newPos = coords.positionInRoot()
                 val sizeF = coords.size.width.toFloat()
-                tileRootPos = newPos
-                tileSizePx = sizeF
+                tileRootPosState.value = newPos
+                tileSizePxState.floatValue = sizeF
                 onSlotRect(Rect(newPos.x, newPos.y, newPos.x + sizeF, newPos.y + coords.size.height.toFloat()))
 
                 val prev = lastPositions[app.id]
@@ -768,18 +917,19 @@ private fun AppIconTile(
             .offset {
                 IntOffset(glideOffset.value.x.roundToInt(), glideOffset.value.y.roundToInt())
             }
-            .alpha(if (isHiddenForDrag) 0f else 1f)
             .graphicsLayer {
-                scaleX = pressScale.value
-                scaleY = pressScale.value
+                alpha = if (isHiddenForDrag) 0f else 1f
+                val combined = pressScale.value * idleScale
+                scaleX = combined
+                scaleY = combined
             }
             .clip(RoundedCornerShape(cornerRadius))
             .pointerInput(app.id) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { localOffset ->
-                        val pointerRoot = tileRootPos + localOffset
-                        val center = Offset(tileSizePx / 2f, tileSizePx / 2f)
-                        onDragStart(pointerRoot, localOffset - center)
+                        val pointerRoot = tileRootPosState.value + localOffset
+                        val half = tileSizePxState.floatValue / 2f
+                        onDragStart(pointerRoot, localOffset - Offset(half, half))
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
@@ -805,7 +955,7 @@ private fun AppIconTile(
 @Composable
 private fun AppIconBitmap(
     app: BridgeApp,
-    cachedBitmap: androidx.compose.ui.graphics.ImageBitmap?
+    cachedBitmap: ImageBitmap?
 ) {
     if (cachedBitmap != null) {
         Image(

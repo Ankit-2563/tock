@@ -180,7 +180,7 @@ object BridgeClient {
 
                 val plainJson = BridgeCrypto.decryptBase64(key, b64)
                 val arr = JSONArray(plainJson)
-                val apps = (0 until arr.length()).map { i ->
+                val rawApps = (0 until arr.length()).map { i ->
                     val obj = arr.getJSONObject(i)
                     BridgeApp(
                         id = obj.getString("id"),
@@ -188,8 +188,37 @@ object BridgeClient {
                         iconBase64 = obj.optString("icon_b64", "")
                     )
                 }
-                BridgeCache.saveApps(ctx, apps)
-                apps
+                val mergedApps = BridgeCache.mergeWithSavedOrder(ctx, rawApps)
+                BridgeCache.saveApps(ctx, mergedApps)
+                mergedApps
+            }
+        }
+
+    suspend fun reorderApps(ctx: Context, orderedIds: List<String>): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                BridgeCache.saveCustomOrder(ctx, orderedIds)
+                val key = BridgeCrypto.loadSessionKey(ctx) ?: return@runCatching false
+                val (ip, port) = resolvePairedEndpoint(ctx) ?: return@runCatching false
+
+                val plainJson = JSONObject().apply {
+                    put("ids", JSONArray(orderedIds))
+                }.toString()
+                val encBody = BridgeCrypto.encrypt(key, plainJson.toByteArray())
+                val b64Body = Base64.encode(encBody, Base64.NO_WRAP)
+                val sig = BridgeCrypto.hmacSign(key, b64Body)
+
+                val url = makeUrl(ip, port, "/reorder_apps")
+                val conn = openConn(url, "POST").apply {
+                    doOutput = true
+                    setRequestProperty("X-Tock-Sig", sig)
+                }
+                conn.outputStream.write(b64Body)
+                conn.outputStream.close()
+
+                val code = conn.responseCode
+                conn.disconnect()
+                code == 200
             }
         }
 
