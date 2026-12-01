@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import config as cfg_mod
 import discovery
 import server as srv
+import agent_approvals
 
 config = cfg_mod.config
 
@@ -37,10 +38,21 @@ class TockBridgeApp(rumps.App):
         else:
             status = "Waiting for Tock on WiFi..."
 
+        hooks = agent_approvals.hooks_status()
+        any_hooks = any(hooks.values())
+        hooks_label = (
+            "Remove AI Agent Hooks"
+            if any_hooks
+            else "Enable AI Agent Hooks (Claude / Codex / Cursor)"
+        )
+
         self.menu.clear()
         self.menu = [
             rumps.MenuItem(status, callback=None),
             rumps.MenuItem("Enter Pairing Code…", callback=self._enter_pin),
+            None,
+            rumps.MenuItem(hooks_label, callback=self._toggle_hooks),
+            rumps.MenuItem("Send Test Agent Prompt", callback=self._test_agent_prompt),
             None,
             rumps.MenuItem("Refresh Apps Cache", callback=self._refresh_apps),
             rumps.MenuItem("Unpair Device", callback=self._unpair),
@@ -66,6 +78,23 @@ class TockBridgeApp(rumps.App):
                 rumps.notification("Tock Bridge", "Paired", msg)
             else:
                 rumps.alert("Pairing Failed", msg)
+
+    def _toggle_hooks(self, _):
+        any_hooks = any(agent_approvals.hooks_status().values())
+        res = agent_approvals.configure_all_hooks(not any_hooks)
+        self._rebuild_menu()
+        if any(res.values()):
+            rumps.notification("Tock Bridge", "AI Agent Hooks Installed", "Claude Code, Codex & Cursor prompts can now be approved on your phone.")
+        else:
+            rumps.notification("Tock Bridge", "AI Agent Hooks Removed", "Agent prompts returned to terminal-only mode.")
+
+    def _test_agent_prompt(self, _):
+        agent_approvals.store.enqueue_test_card(
+            source="Claude Code",
+            tool_name="Bash",
+            command="git status && pytest bridge/tests/test_discovery_and_order.py",
+        )
+        rumps.notification("Tock Bridge", "Test Approval Sent", "Swipe right-to-left in Tock on your phone to Allow or Deny.")
 
     def _refresh_apps(self, _):
         threading.Thread(target=lambda: srv._get_apps(force_refresh=True), daemon=True).start()

@@ -61,7 +61,8 @@ private enum class ClockOverlay {
     ACTIVE_ALARM,
     SCREEN_TIME,
     REMOTE_LAUNCHER,  // swipe-up from bottom → desktop app launcher
-    MEDIA_PLAYER      // swipe-right → media player controls
+    MEDIA_PLAYER,     // swipe-right (left-to-right) → media player controls
+    PC_STATS          // swipe-left (right-to-left) → laptop stats & AI agent approvals
 }
 
 /**
@@ -169,7 +170,8 @@ fun TockClockScreen(
                 ClockOverlay.ACTIVE_ALARM,
                 ClockOverlay.SCREEN_TIME,
                 ClockOverlay.REMOTE_LAUNCHER -> ClockOverlay.CLOCK
-                ClockOverlay.MEDIA_PLAYER -> ClockOverlay.CLOCK
+                ClockOverlay.MEDIA_PLAYER,
+                ClockOverlay.PC_STATS -> ClockOverlay.CLOCK
                 ClockOverlay.CLOCK -> ClockOverlay.CLOCK
             }
         }
@@ -197,6 +199,11 @@ fun TockClockScreen(
                     TockMotion.horizontalPushTransition(forward = false)
                 initialState == ClockOverlay.MEDIA_PLAYER && targetState == ClockOverlay.CLOCK ->
                     TockMotion.horizontalPushTransition(forward = true)
+
+                initialState == ClockOverlay.CLOCK && targetState == ClockOverlay.PC_STATS ->
+                    TockMotion.horizontalPushTransition(forward = true)
+                initialState == ClockOverlay.PC_STATS && targetState == ClockOverlay.CLOCK ->
+                    TockMotion.horizontalPushTransition(forward = false)
 
                 initialState == ClockOverlay.CLOCK &&
                     (targetState == ClockOverlay.SETTING_TIMER || targetState == ClockOverlay.SETTING_ALARM) ->
@@ -278,6 +285,10 @@ fun TockClockScreen(
                                             dragX = 0f
                                             dragY = 0f
                                             overlay = ClockOverlay.MEDIA_PLAYER
+                                        } else if (dragX < -96f) {
+                                            dragX = 0f
+                                            dragY = 0f
+                                            overlay = ClockOverlay.PC_STATS
                                         }
                                     }
                                 }
@@ -386,6 +397,12 @@ fun TockClockScreen(
 
             ClockOverlay.MEDIA_PLAYER -> {
                 MediaPlayerScreen(
+                    onDismiss = { overlay = ClockOverlay.CLOCK }
+                )
+            }
+
+            ClockOverlay.PC_STATS -> {
+                PcStatsScreen(
                     onDismiss = { overlay = ClockOverlay.CLOCK }
                 )
             }

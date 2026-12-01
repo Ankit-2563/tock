@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import config as cfg_mod
 import discovery
 import server as srv
+import agent_approvals
 
 config = cfg_mod.config
 
@@ -62,6 +63,24 @@ def _build_menu():
             print(msg)
             icon.menu = _build_menu()
 
+    any_hooks = any(agent_approvals.hooks_status().values())
+    hooks_label = (
+        "Remove AI Agent Hooks"
+        if any_hooks
+        else "Enable AI Agent Hooks (Claude / Codex / Cursor)"
+    )
+
+    def toggle_hooks(icon, item):
+        agent_approvals.configure_all_hooks(not any(agent_approvals.hooks_status().values()))
+        icon.menu = _build_menu()
+
+    def test_agent_prompt(icon, item):
+        agent_approvals.store.enqueue_test_card(
+            source="Claude Code",
+            tool_name="Bash",
+            command="git status && pytest bridge/tests/test_discovery_and_order.py",
+        )
+
     def refresh_apps(icon, item):
         threading.Thread(target=lambda: srv._get_apps(force_refresh=True), daemon=True).start()
 
@@ -80,6 +99,9 @@ def _build_menu():
             enabled=False
         ),
         pystray.MenuItem("Enter Pairing Code…", enter_pin),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem(hooks_label, toggle_hooks),
+        pystray.MenuItem("Send Test Agent Prompt", test_agent_prompt),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Refresh Apps Cache", refresh_apps),
         pystray.MenuItem("Unpair Device", unpair),

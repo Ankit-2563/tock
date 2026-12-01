@@ -21,6 +21,8 @@ from flask import Flask, request, jsonify, Response
 
 import crypto
 import config as cfg_mod
+import system_stats
+import agent_approvals
 
 config = cfg_mod.config
 app = Flask(__name__)
@@ -295,7 +297,137 @@ def reorder_apps():
     return _enc({"ok": True})
 
 
+@app.get("/system_stats")
+def get_system_stats():
+    if not config.is_paired():
+        return jsonify({"error": "not_paired"}), 401
+    if not _verify_sig():
+        return jsonify({"error": "bad_sig"}), 403
+
+    enabled = config.get_agent_approvals_enabled()
+    if enabled:
+        agent_approvals.store.touch_phone()
+
+    payload = {
+        "stats": system_stats.monitor.snapshot(),
+        "approvals": agent_approvals.store.snapshot() if enabled else [],
+        "approvals_enabled": enabled,
+        "hooks": agent_approvals.hooks_status(),
+        "server_now_ms": agent_approvals.now_ms(),
+    }
+    return _enc(payload)
+
+
+@app.post("/agent_decide")
+def agent_decide():
+    if not config.is_paired():
+        return jsonify({"error": "not_paired"}), 401
+    if not _verify_sig():
+        return jsonify({"error": "bad_sig"}), 403
+
+    body = _dec_body()
+    if not body:
+        return jsonify({"error": "bad_body"}), 400
+
+    approval_id = str(body.get("id") or "")
+    decision = str(body.get("decision") or "")
+    value = body.get("value")
+    ok = agent_approvals.store.decide(
+        approval_id,
+        decision,
+        str(value) if value is not None else None,
+    )
+    return _enc({"ok": ok})
+
+
+@app.post("/agent_hooks")
+def agent_hooks():
+    if not config.is_paired():
+        return jsonify({"error": "not_paired"}), 401
+    if not _verify_sig():
+        return jsonify({"error": "bad_sig"}), 403
+
+    body = _dec_body()
+    if body is None:
+        return jsonify({"error": "bad_body"}), 400
+
+    if "enabled" in body:
+        config.set_agent_approvals_enabled(bool(body["enabled"]))
+    if "install" in body:
+        agent_approvals.configure_all_hooks(bool(body["install"]))
+    if body.get("test"):
+        agent_approvals.store.enqueue_test_card(
+            source="Claude Code",
+            tool_name="Bash",
+            command="pytest bridge/tests/test_discovery_and_order.py",
+        )
+
+    return _enc({
+        "ok": True,
+        "approvals_enabled": config.get_agent_approvals_enabled(),
+        "hooks": agent_approvals.hooks_status(),
+    })
+
+
+def _is_loopback() -> bool:
+    addr = (request.remote_addr or "").strip()
+    return addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+
+def _hook_reply(result: dict | None) -> Response:
+    if result is None:
+        return Response("", status=200, mimetype="application/json")
+    return Response(json.dumps(result), status=200, mimetype="application/json")
+
+
+@app.post("/api/hooks/claude/permission")
+def hook_claude_permission():
+    if not _is_loopback():
+        return jsonify({"error": "loopback_only"}), 403
+    if not config.get_agent_approvals_enabled():
+        return _hook_reply(None)
+    payload = request.get_json(force=True, silent=True) or {}
+    res = agent_approvals.handle_claude_or_codex_permission(
+        payload, agent_approvals.store, source="Claude Code"
+    )
+    return _hook_reply(res)
+
+
+@app.post("/api/hooks/claude/continued")
+def hook_claude_continued():
+    if not _is_loopback():
+        return jsonify({"error": "loopback_only"}), 403
+    payload = request.get_json(force=True, silent=True) or {}
+    withdrawn = agent_approvals.handle_claude_continued(payload, agent_approvals.store)
+    return jsonify({"withdrawn": withdrawn})
+
+
+@app.post("/api/hooks/codex/permission")
+def hook_codex_permission():
+    if not _is_loopback():
+        return jsonify({"error": "loopback_only"}), 403
+    if not config.get_agent_approvals_enabled():
+        return _hook_reply(None)
+    payload = request.get_json(force=True, silent=True) or {}
+    res = agent_approvals.handle_claude_or_codex_permission(
+        payload, agent_approvals.store, source="Codex"
+    )
+    return _hook_reply(res)
+
+
+@app.post("/api/hooks/cursor/permission")
+def hook_cursor_permission():
+    if not _is_loopback():
+        return jsonify({"error": "loopback_only"}), 403
+    if not config.get_agent_approvals_enabled():
+        return _hook_reply(None)
+    payload = request.get_json(force=True, silent=True) or {}
+    res = agent_approvals.handle_cursor_permission(payload, agent_approvals.store)
+    return _hook_reply(res)
+
+
 def run_server(host="0.0.0.0", port=7439):
-    # Warm up app & icon cache in background on startup
+    # Warm up app & icon cache and start live PC telemetry monitor in background
+    system_stats.monitor.start()
     threading.Thread(target=_get_apps, daemon=True).start()
     app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)

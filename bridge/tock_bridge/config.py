@@ -82,6 +82,13 @@ class Config:
         self._data["app_order"] = list(ids)
         _save(self._data)
 
+    def get_agent_approvals_enabled(self) -> bool:
+        return bool(self._data.get("agent_approvals_enabled", True))
+
+    def set_agent_approvals_enabled(self, enabled: bool):
+        self._data["agent_approvals_enabled"] = bool(enabled)
+        _save(self._data)
+
     def is_paired(self) -> bool:
         return bool(self._data.get("paired", False))
 
