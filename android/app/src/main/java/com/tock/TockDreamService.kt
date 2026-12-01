@@ -3,18 +3,25 @@ package com.tock
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.service.dreams.DreamService
+import android.view.WindowManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.ComposeView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -39,7 +46,26 @@ class TockDreamService : DreamService() {
         isFullscreen = true
         isScreenBright = true
 
+        window?.let { win ->
+            win.setBackgroundDrawable(ColorDrawable(0xFFFEFEFE.toInt()))
+            WindowCompat.setDecorFitsSystemWindows(win, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val lp = win.attributes
+                lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                win.attributes = lp
+            }
+            WindowInsetsControllerCompat(win, win.decorView).apply {
+                hide(WindowInsetsCompat.Type.systemBars())
+                systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
+
         TockAudioPlayer.init(this)
+        TockMediaRepository.ensureRegistered(this)
+        TimerAlarmRepository.ensureLoaded(this)
+        refreshSettings()
 
         val owner = DreamLifecycleOwner()
         owner.performRestore()
@@ -49,17 +75,16 @@ class TockDreamService : DreamService() {
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
-                val isPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    TockClockScreen(
-                        settings = settingsState,
-                        onNavigateHome = {
-                            val intent = Intent(this@TockDreamService, MainActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                            }
-                            startActivity(intent)
-                            finish()
-                        },
+                // Alignment.Center is required so requiredSize(maxHeight, maxWidth) pivots
+                // around the exact screen center instead of TopStart (which clipped & left a black bar).
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(TockColors.White),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val isPortrait = maxHeight > maxWidth
+                    Box(
                         modifier = if (isPortrait) {
                             Modifier
                                 .requiredSize(width = maxHeight, height = maxWidth)
@@ -67,7 +92,19 @@ class TockDreamService : DreamService() {
                         } else {
                             Modifier.fillMaxSize()
                         }
-                    )
+                    ) {
+                        TockClockScreen(
+                            settings = settingsState,
+                            onNavigateHome = {
+                                val intent = Intent(this@TockDreamService, MainActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                                }
+                                startActivity(intent)
+                                finish()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
         }
@@ -77,6 +114,7 @@ class TockDreamService : DreamService() {
 
     override fun onDreamingStarted() {
         super.onDreamingStarted()
+        refreshSettings()
         ScreenTimeRepository.startSession(this)
         lifecycleOwner?.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleOwner?.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
@@ -95,6 +133,13 @@ class TockDreamService : DreamService() {
         lifecycleOwner?.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         lifecycleOwner = null
         super.onDetachedFromWindow()
+    }
+
+    private fun refreshSettings() {
+        settingsState = ClockSettingsState(
+            use24Hour = TockPreferences.is24Hour(this),
+            burnInProtection = TockPreferences.isBurnInProtection(this)
+        )
     }
 
     private fun enableDnd() {
