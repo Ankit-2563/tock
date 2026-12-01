@@ -156,7 +156,8 @@ fun MediaPlayerScreen(
     ) {
         val scale = min(maxWidth.value / 874f, maxHeight.value / 402f).coerceAtLeast(0.45f)
         val outerPadH = (62f * scale).dp
-        val outerPadV = (52f * scale).dp
+        val outerPadTop = (62f * scale).dp
+        val outerPadBottom = (44f * scale).dp
         val artSize = (196f * scale).dp
         val artRadius = (28f * scale).dp
         val artGap = (48f * scale).dp
@@ -176,8 +177,13 @@ fun MediaPlayerScreen(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = outerPadH, vertical = outerPadV),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(
+                    start = outerPadH,
+                    end = outerPadH,
+                    top = outerPadTop,
+                    bottom = outerPadBottom
+                ),
+            verticalAlignment = Alignment.Top
         ) {
             // Left: Album Art (196x196 squircle, 1dp #EBEBF0 border, 4% drop shadow)
             Box(
@@ -263,7 +269,7 @@ fun MediaPlayerScreen(
                     ) {
                         SpotifyBadgeIcon(
                             size = (16f * scale).dp,
-                            isSpotify = isSpotify || mediaState.hasPermission
+                            isSpotify = isSpotify
                         )
                         Text(
                             text = if (mediaState.hasPermission) "Now Playing" else "Enable Media Access",
@@ -523,7 +529,7 @@ fun MediaPlayerScreen(
             exit = fadeOut() + scaleOut(targetScale = 0.92f),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = outerPadH, bottom = outerPadV + (46f * scale).dp)
+                .padding(end = outerPadH, bottom = outerPadBottom + (46f * scale).dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -602,7 +608,7 @@ private fun SpotifyBadgeIcon(size: Dp, isSpotify: Boolean) {
             }
             drawPath(
                 path = arcPath,
-                color = Color.Black,
+                color = if (isSpotify) Color.Black else Color.White,
                 style = Stroke(width = w * 0.09f, cap = StrokeCap.Round)
             )
         }
