@@ -107,14 +107,14 @@ fun MediaPlayerScreen(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
-    // Refresh MediaSession on launch and whenever returning from Settings
+    // Register broadcast receiver & refresh volume/output device on launch and resume
     LaunchedEffect(context) {
-        TockMediaRepository.refresh(context)
+        TockMediaRepository.ensureRegistered(context)
     }
     DisposableEffect(lifecycleOwner, context) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                TockMediaRepository.refresh(context)
+                TockMediaRepository.ensureRegistered(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -249,8 +249,8 @@ fun MediaPlayerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Now Playing pill (or Enable Media Access if permission not granted)
-                    val isSpotify = mediaState.packageName.contains("spotify", ignoreCase = true)
+                    // Now Playing pill (tapping opens Spotify / refreshes state)
+                    val isSpotify = mediaState.isSpotifySource
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy((10f * scale).dp),
@@ -259,11 +259,8 @@ fun MediaPlayerScreen(
                             .clip(RoundedCornerShape(100.dp))
                             .background(TockColors.LightSurface)
                             .clickable {
-                                if (!mediaState.hasPermission) {
-                                    TockMediaRepository.openNotificationAccessSettings(context)
-                                } else {
-                                    TockMediaRepository.refresh(context)
-                                }
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                TockMediaRepository.openSpotifyOrOutput(context)
                             }
                             .padding(horizontal = (14f * scale).dp)
                     ) {
@@ -272,7 +269,7 @@ fun MediaPlayerScreen(
                             isSpotify = isSpotify
                         )
                         Text(
-                            text = if (mediaState.hasPermission) "Now Playing" else "Enable Media Access",
+                            text = "Now Playing",
                             fontFamily = fontFamily,
                             fontSize = (14f * scale).sp,
                             color = TockColors.DarkText
@@ -321,12 +318,12 @@ fun MediaPlayerScreen(
                     )
                     Spacer(modifier = Modifier.height((4f * scale).dp))
                     Text(
-                        text = if (!mediaState.hasPermission) {
-                            "Tap 'Enable Media Access' above to sync Spotify"
+                        text = if (!mediaState.hasTrackMetadata) {
+                            "Enable 'Device Broadcast Status' in Spotify"
                         } else if (mediaState.artist.isNotEmpty()) {
                             mediaState.artist
                         } else {
-                            "Play something on your phone"
+                            "Now Playing"
                         },
                         fontFamily = fontFamily,
                         fontWeight = FontWeight.Normal,
@@ -358,7 +355,7 @@ fun MediaPlayerScreen(
                                     detectTapGestures { offset ->
                                         if (durationMs > 0L) {
                                             val frac = (offset.x / barWidthPx).coerceIn(0f, 1f)
-                                            TockMediaRepository.seekTo((frac * durationMs).toLong())
+                                            TockMediaRepository.seekToLocalEstimate((frac * durationMs).toLong())
                                         }
                                     }
                                 }
@@ -378,7 +375,7 @@ fun MediaPlayerScreen(
                                         },
                                         onDragEnd = {
                                             if (isScrubbing && durationMs > 0L) {
-                                                TockMediaRepository.seekTo((scrubFraction * durationMs).toLong())
+                                                TockMediaRepository.seekToLocalEstimate((scrubFraction * durationMs).toLong())
                                             }
                                             isScrubbing = false
                                         },

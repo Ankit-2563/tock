@@ -27,6 +27,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TockAudioPlayer.init(this)
+        TockMediaRepository.ensureRegistered(this)
         TimerAlarmRepository.ensureLoaded(this)
         ensureNotificationPermission()
         refreshUiState()
