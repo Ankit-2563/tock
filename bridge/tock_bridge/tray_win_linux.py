@@ -20,8 +20,11 @@ config = cfg_mod.config
 try:
     from PIL import Image, ImageDraw
     import pystray
+    if sys.platform == "win32":
+        import pystray._win32  # ensure PyInstaller bundles Windows tray backend
     HAS_TRAY = True
-except ImportError:
+except Exception as _tray_err:
+    print(f"Tray backend unavailable: {_tray_err}")
     HAS_TRAY = False
 
 

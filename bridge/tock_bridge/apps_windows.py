@@ -141,13 +141,18 @@ def _run_powershell_json(ps_script: str, timeout: int = 20):
     full_script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n" + ps_script
     for shell in ("powershell", "pwsh"):
         try:
+            kwargs = {
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "timeout": timeout,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             res = subprocess.run(
                 [shell, "-NoProfile", "-NonInteractive", "-Command", full_script],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
+                **kwargs,
             )
             if res.returncode == 0 and res.stdout.strip():
                 data = json.loads(res.stdout)

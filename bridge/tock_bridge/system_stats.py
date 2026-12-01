@@ -197,7 +197,10 @@ def detect_active_agent_names(process_lines: str) -> list[str]:
 
 def _run_cmd(args: list[str], timeout: float = 2.0) -> str:
     try:
-        res = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        kwargs = {"capture_output": True, "text": True, "timeout": timeout}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        res = subprocess.run(args, **kwargs)
         return res.stdout if res.returncode == 0 else ""
     except Exception:
         return ""

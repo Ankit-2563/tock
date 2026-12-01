@@ -25,7 +25,7 @@ jobs:
       - name: Build TockBridge.exe
         run: |
           cd bridge
-          pyinstaller --name "TockBridge" --onefile --windowed --noconfirm --paths "tock_bridge" --icon "icons\tock_bridge.ico" --add-data "tock_bridge;tock_bridge" --hidden-import tray_win_linux --hidden-import apps_windows --hidden-import config --hidden-import crypto --hidden-import discovery --hidden-import server --hidden-import system_stats --hidden-import agent_approvals --hidden-import pystray --hidden-import PIL --hidden-import flask --hidden-import cryptography tock_bridge\main.py
+          pyinstaller --name "TockBridge" --onefile --windowed --noconfirm --paths "tock_bridge" --icon "icons\tock_bridge.ico" --add-data "tock_bridge;tock_bridge" --hidden-import tray_win_linux --hidden-import apps_windows --hidden-import config --hidden-import crypto --hidden-import discovery --hidden-import server --hidden-import system_stats --hidden-import agent_approvals --hidden-import pystray --hidden-import pystray._win32 --hidden-import win32api --hidden-import win32con --hidden-import win32gui --hidden-import win32ui --hidden-import PIL --hidden-import flask --hidden-import cryptography tock_bridge\main.py
       - uses: actions/upload-artifact@v4
         with:
           name: tock-bridge-windows
